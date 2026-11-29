@@ -514,7 +514,11 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
                         notificationMetadataMap.remove(assetId);
                         AudioAsset failedAsset = audioAssetList.get(assetId);
                         if (failedAsset != null) {
-                            failedAsset.unload();
+                            try {
+                                failedAsset.unload();
+                            } catch (Exception unloadEx) {
+                                Log.e(TAG, "Failed to unload playOnce asset after playback error", unloadEx);
+                            }
                             audioAssetList.remove(assetId);
                         }
                         clearTrackedPlaybackState(assetId);
