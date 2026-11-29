@@ -78,6 +78,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 
 @UnstableApi
 @CapacitorPlugin(
@@ -134,6 +137,9 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
 
     // Background playback support
     private boolean backgroundPlayback = false;
+
+    private volatile ExecutorService preloadExecutor;
+    private final Object preloadExecutorLock = new Object();
 
     /**
      * Initializes plugin runtime state by obtaining the system {@link AudioManager}, preparing the asset map,
@@ -193,6 +199,12 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
         } catch (Exception ex) {
             Log.e(TAG, "Error handling audio focus change", ex);
         }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        shutdownPreloadExecutor();
+        super.handleOnDestroy();
     }
 
     @Override
@@ -360,13 +372,16 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
      */
     @PluginMethod
     public void preload(final PluginCall call) {
-        this.getActivity().runOnUiThread(
-            new Runnable() {
-                @Override
-                public void run() {
+        executePreloadWork(
+            () -> {
+                try {
                     preloadAsset(call);
+                } catch (Exception ex) {
+                    Log.e(TAG, "Unexpected error in preload background task", ex);
+                    call.reject("Preload failed: " + ex.getMessage());
                 }
-            }
+            },
+            () -> call.reject("Preload executor unavailable")
         );
     }
 
@@ -392,163 +407,134 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
      */
     @PluginMethod
     public void playOnce(final PluginCall call) {
-        this.getActivity().runOnUiThread(
-            new Runnable() {
-                /**
-                 * Preloads a temporary audio asset, optionally plays it one time, and schedules automatic cleanup when playback completes.
-                 *
-                 * <p>The method generates a unique temporary assetId, validates options (path, volume, local/remote, headers),
-                 * loads the asset into the plugin's asset map, registers completion listeners to dispatch the completion event
-                 * and to unload/remove notification metadata and tracking state, and optionally deletes the source file from
-                 * safe application directories after playback. If configured, it also updates the media notification and returns
-                 * the generated `assetId` to the caller.
-                 */
-                @Override
-                public void run() {
-                    try {
-                        NativeAudio.this.initSoundPool();
+        executePreloadWork(() -> runPlayOnce(call), () -> call.reject("Preload executor unavailable"));
+    }
 
-                        // Generate unique temporary asset ID
-                        final String assetId =
-                            "playOnce_" + System.currentTimeMillis() + "_" + UUID.randomUUID().toString().substring(0, 8);
+    private void runPlayOnce(final PluginCall call) {
+        try {
+            initSoundPool();
 
-                        // Extract options
-                        String assetPath = call.getString("assetPath");
-                        if (!NativeAudio.this.isStringValid(assetPath)) {
-                            call.reject("Asset Path is missing - " + assetPath);
-                            return;
-                        }
+            final String assetId = "playOnce_" + System.currentTimeMillis() + "_" + UUID.randomUUID().toString().substring(0, 8);
 
-                        boolean autoPlay = call.getBoolean("autoPlay", true);
-                        final boolean deleteAfterPlay = call.getBoolean("deleteAfterPlay", false);
-                        float volume = call.getFloat(VOLUME, 1F);
-                        boolean isLocalUrl = call.getBoolean("isUrl", false);
-                        int audioChannelNum = 1; // Single channel for playOnce
+            String assetPath = call.getString("assetPath");
+            if (!isStringValid(assetPath)) {
+                call.reject("Asset Path is missing - " + assetPath);
+                return;
+            }
 
-                        // Track this as a playOnce asset
-                        NativeAudio.this.playOnceAssets.add(assetId);
+            final boolean autoPlay = call.getBoolean("autoPlay", true);
+            final boolean deleteAfterPlay = call.getBoolean("deleteAfterPlay", false);
+            float volume = call.getFloat(VOLUME, 1F);
+            boolean isLocalUrl = call.getBoolean("isUrl", false);
+            int audioChannelNum = 1;
 
-                        // Store notification metadata if provided
-                        JSObject metadata = call.getObject(NOTIFICATION_METADATA);
-                        if (metadata != null) {
-                            Map<String, String> metadataMap = new HashMap<>();
-                            if (metadata.has("title")) metadataMap.put("title", metadata.getString("title"));
-                            if (metadata.has("artist")) metadataMap.put("artist", metadata.getString("artist"));
-                            if (metadata.has("album")) metadataMap.put("album", metadata.getString("album"));
-                            if (metadata.has("artworkUrl")) metadataMap.put("artworkUrl", metadata.getString("artworkUrl"));
-                            if (!metadataMap.isEmpty()) {
-                                NativeAudio.this.notificationMetadataMap.put(assetId, metadataMap);
-                            }
-                        }
+            playOnceAssets.add(assetId);
 
-                        // Preload the asset using the helper method
-                        try {
-                            // Check if asset already exists
-                            if (NativeAudio.this.audioAssetList.containsKey(assetId)) {
-                                call.reject(ERROR_AUDIO_EXISTS + " - " + assetId);
-                            }
-
-                            // Load the asset using the helper method
-                            JSObject headersObj = call.getObject("headers");
-                            AudioAsset asset = NativeAudio.this.loadAudioAsset(
-                                assetId,
-                                assetPath,
-                                isLocalUrl,
-                                volume,
-                                audioChannelNum,
-                                headersObj
-                            );
-
-                            // Add to asset list; completion listener is set below with cleanup
-                            NativeAudio.this.audioAssetList.put(assetId, asset);
-
-                            // Store the file path if we need to delete it later
-                            // Only delete local file:// URLs, not remote streaming URLs
-                            final String filePathToDelete = (deleteAfterPlay && assetPath.startsWith("file://")) ? assetPath : null;
-
-                            // Set up completion listener for automatic cleanup
-                            asset.setCompletionListener(
-                                new AudioCompletionListener() {
-                                    @Override
-                                    public void onCompletion(String completedAssetId) {
-                                        // Call the original completion dispatcher first
-                                        NativeAudio.this.dispatchComplete(completedAssetId);
-
-                                        // Then perform cleanup
-                                        NativeAudio.this.getActivity().runOnUiThread(() -> {
-                                            try {
-                                                // Unload the asset
-                                                AudioAsset assetToUnload = NativeAudio.this.audioAssetList.get(assetId);
-                                                if (assetToUnload != null) {
-                                                    assetToUnload.unload();
-                                                    NativeAudio.this.audioAssetList.remove(assetId);
-                                                }
-                                                NativeAudio.this.clearTrackedPlaybackState(assetId);
-
-                                                // Remove from tracking sets
-                                                NativeAudio.this.playOnceAssets.remove(assetId);
-                                                NativeAudio.this.notificationMetadataMap.remove(assetId);
-
-                                                // Clear notification if this was the currently playing asset
-                                                if (assetId.equals(NativeAudio.this.currentlyPlayingAssetId)) {
-                                                    NativeAudio.this.clearNotification();
-                                                    NativeAudio.this.currentlyPlayingAssetId = null;
-                                                }
-
-                                                // Delete file if requested
-                                                if (filePathToDelete != null) {
-                                                    try {
-                                                        File fileToDelete = new File(URI.create(filePathToDelete));
-                                                        if (fileToDelete.exists() && fileToDelete.delete()) {
-                                                            Log.d(TAG, "Deleted file after playOnce: " + filePathToDelete);
-                                                        }
-                                                    } catch (Exception e) {
-                                                        Log.e(TAG, "Error deleting file after playOnce: " + filePathToDelete, e);
-                                                    }
-                                                }
-                                            } catch (Exception e) {
-                                                Log.e(TAG, "Error during playOnce cleanup: " + e.getMessage());
-                                            }
-                                        });
-                                    }
-                                }
-                            );
-
-                            // Auto-play if requested
-                            if (autoPlay) {
-                                asset.play(0.0);
-                                updateTrackedPlaybackState(assetId, PlaybackStateCompat.STATE_PLAYING);
-
-                                // Update notification if enabled
-                                if (showNotification) {
-                                    currentlyPlayingAssetId = assetId;
-                                    updateNotification(assetId);
-                                }
-                                NativeAudio.this.notifyPlaybackState(assetId, "playOnce");
-                            }
-
-                            // Return the generated assetId
-                            JSObject result = new JSObject();
-                            result.put(ASSET_ID, assetId);
-                            call.resolve(result);
-                        } catch (Exception ex) {
-                            // Cleanup on failure
-                            NativeAudio.this.playOnceAssets.remove(assetId);
-                            NativeAudio.this.notificationMetadataMap.remove(assetId);
-                            AudioAsset failedAsset = NativeAudio.this.audioAssetList.get(assetId);
-                            if (failedAsset != null) {
-                                failedAsset.unload();
-                                NativeAudio.this.audioAssetList.remove(assetId);
-                            }
-                            NativeAudio.this.clearTrackedPlaybackState(assetId);
-                            call.reject("Failed to load asset for playOnce: " + ex.getMessage());
-                        }
-                    } catch (Exception ex) {
-                        call.reject(ex.getMessage());
-                    }
+            JSObject metadata = call.getObject(NOTIFICATION_METADATA);
+            if (metadata != null) {
+                Map<String, String> metadataMap = new HashMap<>();
+                if (metadata.has("title")) metadataMap.put("title", metadata.getString("title"));
+                if (metadata.has("artist")) metadataMap.put("artist", metadata.getString("artist"));
+                if (metadata.has("album")) metadataMap.put("album", metadata.getString("album"));
+                if (metadata.has("artworkUrl")) metadataMap.put("artworkUrl", metadata.getString("artworkUrl"));
+                if (!metadataMap.isEmpty()) {
+                    notificationMetadataMap.put(assetId, metadataMap);
                 }
             }
-        );
+
+            try {
+                if (audioAssetList.containsKey(assetId)) {
+                    call.reject(ERROR_AUDIO_EXISTS + " - " + assetId);
+                    return;
+                }
+
+                JSObject headersObj = call.getObject("headers");
+                final AudioAsset asset = loadAudioAsset(assetId, assetPath, isLocalUrl, volume, audioChannelNum, headersObj);
+                audioAssetList.put(assetId, asset);
+
+                final String filePathToDelete = (deleteAfterPlay && assetPath.startsWith("file://")) ? assetPath : null;
+
+                asset.setCompletionListener(
+                    new AudioCompletionListener() {
+                        @Override
+                        public void onCompletion(String completedAssetId) {
+                            dispatchComplete(completedAssetId);
+
+                            getActivity().runOnUiThread(() -> {
+                                try {
+                                    AudioAsset assetToUnload = audioAssetList.get(assetId);
+                                    if (assetToUnload != null) {
+                                        assetToUnload.unload();
+                                        audioAssetList.remove(assetId);
+                                    }
+                                    clearTrackedPlaybackState(assetId);
+                                    playOnceAssets.remove(assetId);
+                                    notificationMetadataMap.remove(assetId);
+
+                                    if (assetId.equals(currentlyPlayingAssetId)) {
+                                        clearNotification();
+                                        currentlyPlayingAssetId = null;
+                                    }
+
+                                    if (filePathToDelete != null) {
+                                        try {
+                                            File fileToDelete = new File(URI.create(filePathToDelete));
+                                            if (fileToDelete.exists() && fileToDelete.delete()) {
+                                                Log.d(TAG, "Deleted file after playOnce: " + filePathToDelete);
+                                            }
+                                        } catch (Exception e) {
+                                            Log.e(TAG, "Error deleting file after playOnce: " + filePathToDelete, e);
+                                        }
+                                    }
+                                } catch (Exception e) {
+                                    Log.e(TAG, "Error during playOnce cleanup: " + e.getMessage());
+                                }
+                            });
+                        }
+                    }
+                );
+
+                getActivity().runOnUiThread(() -> {
+                    try {
+                        if (autoPlay) {
+                            asset.play(0.0);
+                            updateTrackedPlaybackState(assetId, PlaybackStateCompat.STATE_PLAYING);
+                            if (showNotification) {
+                                currentlyPlayingAssetId = assetId;
+                                updateNotification(assetId);
+                            }
+                            notifyPlaybackState(assetId, "playOnce");
+                        }
+
+                        JSObject result = new JSObject();
+                        result.put(ASSET_ID, assetId);
+                        call.resolve(result);
+                    } catch (Exception ex) {
+                        playOnceAssets.remove(assetId);
+                        notificationMetadataMap.remove(assetId);
+                        AudioAsset failedAsset = audioAssetList.get(assetId);
+                        if (failedAsset != null) {
+                            failedAsset.unload();
+                            audioAssetList.remove(assetId);
+                        }
+                        clearTrackedPlaybackState(assetId);
+                        call.reject("Failed to start playOnce playback: " + ex.getMessage());
+                    }
+                });
+            } catch (Exception ex) {
+                playOnceAssets.remove(assetId);
+                notificationMetadataMap.remove(assetId);
+                AudioAsset failedAsset = audioAssetList.get(assetId);
+                if (failedAsset != null) {
+                    failedAsset.unload();
+                    audioAssetList.remove(assetId);
+                }
+                clearTrackedPlaybackState(assetId);
+                call.reject("Failed to load asset for playOnce: " + ex.getMessage());
+            }
+        } catch (Exception ex) {
+            call.reject(ex.getMessage());
+        }
     }
 
     /**
@@ -1441,6 +1427,51 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
         }
     }
 
+    private ExecutorService getPreloadExecutor() {
+        synchronized (preloadExecutorLock) {
+            if (preloadExecutor == null || preloadExecutor.isShutdown() || preloadExecutor.isTerminated()) {
+                preloadExecutor = PreloadWorkExecutor.newExecutor();
+            }
+            return preloadExecutor;
+        }
+    }
+
+    private void executePreloadWork(Runnable task, Runnable onUnavailable) {
+        try {
+            getPreloadExecutor().execute(task);
+        } catch (RejectedExecutionException ex) {
+            Log.w(TAG, "Preload executor rejected task, recreating executor", ex);
+            synchronized (preloadExecutorLock) {
+                preloadExecutor = null;
+            }
+            try {
+                getPreloadExecutor().execute(task);
+            } catch (RejectedExecutionException retryEx) {
+                Log.e(TAG, "Preload executor unavailable", retryEx);
+                if (onUnavailable != null) {
+                    onUnavailable.run();
+                }
+            }
+        }
+    }
+
+    private void shutdownPreloadExecutor() {
+        synchronized (preloadExecutorLock) {
+            if (preloadExecutor != null && !preloadExecutor.isShutdown()) {
+                preloadExecutor.shutdownNow();
+                try {
+                    if (!preloadExecutor.awaitTermination(100, TimeUnit.MILLISECONDS)) {
+                        Log.w(TAG, "Preload executor did not terminate within timeout");
+                    }
+                } catch (InterruptedException e) {
+                    Log.w(TAG, "Interrupted waiting for preload executor shutdown", e);
+                    Thread.currentThread().interrupt();
+                }
+                preloadExecutor = null;
+            }
+        }
+    }
+
     static boolean isStringValid(String value) {
         return value != null && !value.isEmpty() && !"null".equals(value);
     }
@@ -1610,6 +1641,8 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
             }
             suppressQueueAdvance.clear();
             refreshQueueMediaSessionActions();
+
+            shutdownPreloadExecutor();
 
             call.resolve();
         } catch (Exception e) {
