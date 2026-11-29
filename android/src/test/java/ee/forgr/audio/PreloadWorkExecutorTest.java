@@ -26,14 +26,12 @@ public class PreloadWorkExecutorTest {
         try {
             final String[] threadName = new String[1];
             CountDownLatch latch = new CountDownLatch(1);
-            executor.execute(
-                () -> {
-                    Thread current = Thread.currentThread();
-                    threadName[0] = current.getName();
-                    assertTrue(current.isDaemon());
-                    latch.countDown();
-                }
-            );
+            executor.execute(() -> {
+                Thread current = Thread.currentThread();
+                threadName[0] = current.getName();
+                assertTrue(current.isDaemon());
+                latch.countDown();
+            });
             assertTrue(latch.await(5, TimeUnit.SECONDS));
             assertEquals(PreloadWorkExecutor.THREAD_NAME, threadName[0]);
         } finally {
@@ -47,12 +45,10 @@ public class PreloadWorkExecutorTest {
         try {
             final boolean[] onMain = new boolean[1];
             CountDownLatch latch = new CountDownLatch(1);
-            executor.execute(
-                () -> {
-                    onMain[0] = PreloadWorkExecutor.isMainLooperThread();
-                    latch.countDown();
-                }
-            );
+            executor.execute(() -> {
+                onMain[0] = PreloadWorkExecutor.isMainLooperThread();
+                latch.countDown();
+            });
             assertTrue(latch.await(5, TimeUnit.SECONDS));
             assertFalse(onMain[0]);
         } finally {
@@ -68,12 +64,10 @@ public class PreloadWorkExecutorTest {
             CountDownLatch latch = new CountDownLatch(3);
             for (int index = 0; index < 3; index++) {
                 final int taskIndex = index;
-                executor.execute(
-                    () -> {
-                        order.add(taskIndex);
-                        latch.countDown();
-                    }
-                );
+                executor.execute(() -> {
+                    order.add(taskIndex);
+                    latch.countDown();
+                });
             }
             assertTrue(latch.await(5, TimeUnit.SECONDS));
             assertEquals(Arrays.asList(0, 1, 2), order);

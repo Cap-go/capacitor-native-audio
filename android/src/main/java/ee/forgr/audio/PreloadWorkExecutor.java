@@ -14,13 +14,11 @@ final class PreloadWorkExecutor {
     private PreloadWorkExecutor() {}
 
     static ExecutorService newExecutor() {
-        return Executors.newSingleThreadExecutor(
-            runnable -> {
-                Thread thread = new Thread(runnable, THREAD_NAME);
-                thread.setDaemon(true);
-                return thread;
-            }
-        );
+        return Executors.newSingleThreadExecutor((runnable) -> {
+            Thread thread = new Thread(runnable, THREAD_NAME);
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     static boolean isMainLooperThread() {
