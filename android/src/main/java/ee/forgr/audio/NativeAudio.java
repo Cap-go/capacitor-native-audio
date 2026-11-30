@@ -78,9 +78,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
 
 @UnstableApi
 @CapacitorPlugin(
@@ -138,8 +135,12 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
     // Background playback support
     private boolean backgroundPlayback = false;
 
-    private volatile ExecutorService preloadExecutor;
-    private final Object preloadExecutorLock = new Object();
+    private static final String ERROR_PRELOAD_CANCELLED = "Preload cancelled because the plugin was deinitialized";
+    private static final long STREAM_PLAYER_CREATE_TIMEOUT_MS = 10000;
+
+    private final PreloadWorkQueue preloadWorkQueue = new PreloadWorkQueue();
+    // Asset IDs whose load is in progress (preload worker or queue preload), so two loaders cannot claim the same ID.
+    private final Set<String> pendingAssetIds = ConcurrentHashMap.newKeySet();
 
     /**
      * Initializes plugin runtime state by obtaining the system {@link AudioManager}, preparing the asset map,
@@ -203,7 +204,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
 
     @Override
     protected void handleOnDestroy() {
-        shutdownPreloadExecutor();
+        preloadWorkQueue.shutdown(true);
         super.handleOnDestroy();
     }
 
@@ -372,17 +373,14 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
      */
     @PluginMethod
     public void preload(final PluginCall call) {
-        executePreloadWork(
-            () -> {
-                try {
-                    preloadAsset(call);
-                } catch (Exception ex) {
-                    Log.e(TAG, "Unexpected error in preload background task", ex);
-                    call.reject("Preload failed: " + ex.getMessage());
-                }
-            },
-            () -> call.reject("Preload executor unavailable")
-        );
+        submitPreloadWork(call, (generation) -> {
+            try {
+                preloadAsset(call, generation);
+            } catch (Exception ex) {
+                Log.e(TAG, "Unexpected error in preload background task", ex);
+                call.reject("Preload failed: " + ex.getMessage());
+            }
+        });
     }
 
     /**
@@ -407,10 +405,10 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
      */
     @PluginMethod
     public void playOnce(final PluginCall call) {
-        executePreloadWork(() -> runPlayOnce(call), () -> call.reject("Preload executor unavailable"));
+        submitPreloadWork(call, (generation) -> runPlayOnce(call, generation));
     }
 
-    private void runPlayOnce(final PluginCall call) {
+    private void runPlayOnce(final PluginCall call, final long generation) {
         try {
             initSoundPool();
 
@@ -450,7 +448,12 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
 
                 JSObject headersObj = call.getObject("headers");
                 final AudioAsset asset = loadAudioAsset(assetId, assetPath, isLocalUrl, volume, audioChannelNum, headersObj);
-                audioAssetList.put(assetId, asset);
+                if (!preloadWorkQueue.runIfCurrent(generation, () -> audioAssetList.put(assetId, asset))) {
+                    // deinitPlugin() or onDestroy ran while this asset was preparing: drop it instead of publishing it.
+                    releaseCancelledPlayOnce(assetId, asset);
+                    call.reject(ERROR_PRELOAD_CANCELLED);
+                    return;
+                }
 
                 final String filePathToDelete = (deleteAfterPlay && assetPath.startsWith("file://")) ? assetPath : null;
 
@@ -496,14 +499,31 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
 
                 getActivity().runOnUiThread(() -> {
                     try {
-                        if (autoPlay) {
-                            asset.play(0.0);
-                            updateTrackedPlaybackState(assetId, PlaybackStateCompat.STATE_PLAYING);
-                            if (showNotification) {
-                                currentlyPlayingAssetId = assetId;
-                                updateNotification(assetId);
+                        final Exception[] startError = new Exception[1];
+                        // Serialized with deinit/destroy: a stale continuation never starts playback after teardown.
+                        boolean current = preloadWorkQueue.runIfCurrent(generation, () -> {
+                            if (!autoPlay) {
+                                return;
                             }
-                            notifyPlaybackState(assetId, "playOnce");
+                            try {
+                                asset.play(0.0);
+                                updateTrackedPlaybackState(assetId, PlaybackStateCompat.STATE_PLAYING);
+                                if (showNotification) {
+                                    currentlyPlayingAssetId = assetId;
+                                    updateNotification(assetId);
+                                }
+                                notifyPlaybackState(assetId, "playOnce");
+                            } catch (Exception ex) {
+                                startError[0] = ex;
+                            }
+                        });
+                        if (!current) {
+                            releaseCancelledPlayOnce(assetId, asset);
+                            call.reject(ERROR_PRELOAD_CANCELLED);
+                            return;
+                        }
+                        if (startError[0] != null) {
+                            throw startError[0];
                         }
 
                         JSObject result = new JSObject();
@@ -538,6 +558,25 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
             }
         } catch (Exception ex) {
             call.reject(ex.getMessage());
+        }
+    }
+
+    private void releaseCancelledPlayOnce(String assetId, AudioAsset asset) {
+        audioAssetList.remove(assetId, asset);
+        playOnceAssets.remove(assetId);
+        notificationMetadataMap.remove(assetId);
+        clearTrackedPlaybackState(assetId);
+        releaseAssetQuietly(asset);
+    }
+
+    private void releaseAssetQuietly(AudioAsset asset) {
+        if (asset == null) {
+            return;
+        }
+        try {
+            asset.unload();
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to release cancelled asset", e);
         }
     }
 
@@ -1249,12 +1288,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
      *
      * @param call the PluginCall containing asset parameters and options
      */
-    private void preloadAsset(PluginCall call) {
-        float volume = 1F;
-        int audioChannelNum = 1;
-        JSObject status = new JSObject();
-        status.put("STATUS", "OK");
-
+    private void preloadAsset(PluginCall call, long generation) {
         try {
             initSoundPool();
 
@@ -1278,11 +1312,36 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
                 "Preloading asset: " + audioId + ", path: " + assetPath + ", isLocalUrl: " + isLocalUrl + ", isComplex: " + isComplex
             );
 
-            if (audioAssetList.containsKey(audioId)) {
+            if (audioAssetList.containsKey(audioId) || !pendingAssetIds.add(audioId)) {
                 call.reject(ERROR_AUDIO_EXISTS + " - " + audioId);
                 return;
             }
+            try {
+                preloadReservedAsset(call, generation, audioId, assetPath, isLocalUrl, isComplex);
+            } finally {
+                pendingAssetIds.remove(audioId);
+            }
+        } catch (Exception ex) {
+            Log.e("AudioPlugin", "Error in preloadAsset", ex);
+            call.reject("Error in preloadAsset: " + ex.getMessage());
+        }
+    }
 
+    private void preloadReservedAsset(
+        PluginCall call,
+        long generation,
+        String audioId,
+        String assetPath,
+        boolean isLocalUrl,
+        boolean isComplex
+    ) {
+        float volume = 1F;
+        int audioChannelNum = 1;
+        JSObject status = new JSObject();
+        status.put("STATUS", "OK");
+        boolean storedMetadata = false;
+
+        try {
             if (isComplex) {
                 volume = call.getFloat(VOLUME, 1F);
                 audioChannelNum = call.getInt(AUDIO_CHANNEL_NUM, 1);
@@ -1298,6 +1357,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
                 if (metadata.has("artworkUrl")) metadataMap.put("artworkUrl", metadata.getString("artworkUrl"));
                 if (!metadataMap.isEmpty()) {
                     notificationMetadataMap.put(audioId, metadataMap);
+                    storedMetadata = true;
                 }
             }
 
@@ -1306,15 +1366,28 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
             AudioAsset asset = loadAudioAsset(audioId, assetPath, isLocalUrl, volume, audioChannelNum, headersObj);
 
             if (asset == null) {
+                if (storedMetadata) {
+                    notificationMetadataMap.remove(audioId);
+                }
                 call.reject("Failed to load asset");
                 return;
             }
 
-            // Set completion listener and add to asset list
+            // Set completion listener and add to asset list, unless deinit/destroy ran during the load
             asset.setCompletionListener(this::dispatchComplete);
-            audioAssetList.put(audioId, asset);
+            if (!preloadWorkQueue.runIfCurrent(generation, () -> audioAssetList.put(audioId, asset))) {
+                if (storedMetadata) {
+                    notificationMetadataMap.remove(audioId);
+                }
+                releaseAssetQuietly(asset);
+                call.reject(ERROR_PRELOAD_CANCELLED);
+                return;
+            }
             call.resolve(status);
         } catch (Exception ex) {
+            if (storedMetadata) {
+                notificationMetadataMap.remove(audioId);
+            }
             Log.e("AudioPlugin", "Error in preloadAsset", ex);
             call.reject("Error in preloadAsset: " + ex.getMessage());
         }
@@ -1431,48 +1504,9 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
         }
     }
 
-    private ExecutorService getPreloadExecutor() {
-        synchronized (preloadExecutorLock) {
-            if (preloadExecutor == null || preloadExecutor.isShutdown() || preloadExecutor.isTerminated()) {
-                preloadExecutor = PreloadWorkExecutor.newExecutor();
-            }
-            return preloadExecutor;
-        }
-    }
-
-    private void executePreloadWork(Runnable task, Runnable onUnavailable) {
-        try {
-            getPreloadExecutor().execute(task);
-        } catch (RejectedExecutionException ex) {
-            Log.w(TAG, "Preload executor rejected task, recreating executor", ex);
-            synchronized (preloadExecutorLock) {
-                preloadExecutor = null;
-            }
-            try {
-                getPreloadExecutor().execute(task);
-            } catch (RejectedExecutionException retryEx) {
-                Log.e(TAG, "Preload executor unavailable", retryEx);
-                if (onUnavailable != null) {
-                    onUnavailable.run();
-                }
-            }
-        }
-    }
-
-    private void shutdownPreloadExecutor() {
-        synchronized (preloadExecutorLock) {
-            if (preloadExecutor != null && !preloadExecutor.isShutdown()) {
-                preloadExecutor.shutdownNow();
-                try {
-                    if (!preloadExecutor.awaitTermination(100, TimeUnit.MILLISECONDS)) {
-                        Log.w(TAG, "Preload executor did not terminate within timeout");
-                    }
-                } catch (InterruptedException e) {
-                    Log.w(TAG, "Interrupted waiting for preload executor shutdown", e);
-                    Thread.currentThread().interrupt();
-                }
-                preloadExecutor = null;
-            }
+    private void submitPreloadWork(final PluginCall call, PreloadWorkQueue.Work work) {
+        if (!preloadWorkQueue.submit(work, () -> call.reject(ERROR_PRELOAD_CANCELLED))) {
+            call.reject("Preload executor unavailable");
         }
     }
 
@@ -1541,7 +1575,13 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
                 float.class,
                 java.util.Map.class
             );
-            return (AudioAsset) constructor.newInstance(this, audioId, uri, volume, headers);
+            // ExoPlayer binds to the creating thread's looper (main when created from the preload worker) and
+            // throws on calls from any other thread, so build and initialize the stream player on the main looper.
+            return PlayerThread.callOrRelease(
+                () -> (AudioAsset) constructor.newInstance(this, audioId, uri, volume, headers),
+                STREAM_PLAYER_CREATE_TIMEOUT_MS,
+                AudioAsset::unload
+            );
         } catch (ClassNotFoundException e) {
             Log.e(TAG, "StreamAudioAsset class not found. HLS support is not included in this build.", e);
             return null;
@@ -1607,6 +1647,9 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
 
     @PluginMethod
     public void deinitPlugin(final PluginCall call) {
+        // Invalidate in-flight preload/playOnce work and reject queued calls first, so nothing loaded later
+        // is published or started after teardown, even if a step below throws.
+        preloadWorkQueue.shutdown(false);
         try {
             // Stop all playing audio
             if (audioAssetList != null) {
@@ -1645,8 +1688,6 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
             }
             suppressQueueAdvance.clear();
             refreshQueueMediaSessionActions();
-
-            shutdownPreloadExecutor();
 
             call.resolve();
         } catch (Exception e) {
@@ -2765,7 +2806,18 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
         if (!isStringValid(assetId) || !isStringValid(assetPath) || audioAssetList.containsKey(assetId)) {
             return;
         }
+        // A preload() for the same ID is in progress on the worker: leave the ID to that loader.
+        if (!pendingAssetIds.add(assetId)) {
+            return;
+        }
+        try {
+            preloadReservedQueueItem(item, assetId, assetPath);
+        } finally {
+            pendingAssetIds.remove(assetId);
+        }
+    }
 
+    private void preloadReservedQueueItem(JSObject item, String assetId, String assetPath) throws Exception {
         boolean isLocalUrl = item.optBoolean("isUrl", false);
         float volume = (float) item.optDouble(VOLUME, 1.0);
         int audioChannelNum = item.optInt(AUDIO_CHANNEL_NUM, 1);
