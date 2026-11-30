@@ -28,33 +28,40 @@ public class PreloadWorkQueueTest {
         CountDownLatch releaseLoad = new CountDownLatch(1);
         CountDownLatch loadFinished = new CountDownLatch(1);
         AtomicBoolean runningCancelled = new AtomicBoolean(false);
-        AtomicBoolean runningPublished = new AtomicBoolean(false);
+        AtomicBoolean publishActionRan = new AtomicBoolean(false);
+        AtomicBoolean publishGateReturned = new AtomicBoolean(true);
         AtomicBoolean queuedRan = new AtomicBoolean(false);
         AtomicInteger queuedRejected = new AtomicInteger(0);
 
-        assertTrue(
-            queue.submit(
-                (generation) -> {
-                    loadStarted.countDown();
-                    awaitUninterruptibly(releaseLoad);
-                    // Simulates the publish step after a blocking prepare finishes.
-                    runningPublished.set(queue.runIfCurrent(generation, () -> {}));
-                    loadFinished.countDown();
-                },
-                () -> runningCancelled.set(true)
-            )
-        );
-        assertTrue(loadStarted.await(5, TimeUnit.SECONDS));
-        assertTrue(queue.submit((generation) -> queuedRan.set(true), queuedRejected::incrementAndGet));
+        try {
+            assertTrue(
+                queue.submit(
+                    (generation) -> {
+                        loadStarted.countDown();
+                        awaitUninterruptibly(releaseLoad);
+                        // Simulates the publish step after a blocking prepare finishes.
+                        publishGateReturned.set(queue.runIfCurrent(generation, () -> publishActionRan.set(true)));
+                        loadFinished.countDown();
+                    },
+                    () -> runningCancelled.set(true)
+                )
+            );
+            assertTrue(loadStarted.await(5, TimeUnit.SECONDS));
+            assertTrue(queue.submit((generation) -> queuedRan.set(true), queuedRejected::incrementAndGet));
 
-        queue.shutdown(false);
+            queue.shutdown(false);
 
-        assertEquals("queued call must be rejected by shutdown", 1, queuedRejected.get());
-        releaseLoad.countDown();
-        assertTrue(loadFinished.await(5, TimeUnit.SECONDS));
-        assertFalse("running load must not publish after shutdown", runningPublished.get());
-        assertFalse("running task settles through its own path", runningCancelled.get());
-        assertFalse(queuedRan.get());
+            assertEquals("queued call must be rejected by shutdown", 1, queuedRejected.get());
+            releaseLoad.countDown();
+            assertTrue(loadFinished.await(5, TimeUnit.SECONDS));
+            assertFalse("stale publish action must not run", publishActionRan.get());
+            assertFalse("gate must report the generation as stale", publishGateReturned.get());
+            assertFalse("running task settles through its own path", runningCancelled.get());
+            assertFalse(queuedRan.get());
+        } finally {
+            releaseLoad.countDown();
+            queue.shutdown(true);
+        }
     }
 
     @Test
@@ -125,13 +132,21 @@ public class PreloadWorkQueueTest {
     }
 
     @Test
-    public void callOrRelease_releasesResultProducedAfterTimeout() throws Exception {
+    public void callOrRelease_skipsCallableWhenWaiterGaveUpBeforeItStarted() throws Exception {
+        AtomicBoolean called = new AtomicBoolean(false);
         AtomicReference<Object> released = new AtomicReference<>();
         CountDownLatch done = new CountDownLatch(1);
         AtomicReference<Exception> error = new AtomicReference<>();
         Thread worker = new Thread(() -> {
             try {
-                PlayerThread.callOrRelease(() -> "late-player", 50, released::set);
+                PlayerThread.callOrRelease(
+                    () -> {
+                        called.set(true);
+                        return "player";
+                    },
+                    50,
+                    released::set
+                );
             } catch (Exception e) {
                 error.set(e);
             } finally {
@@ -145,6 +160,43 @@ public class PreloadWorkQueueTest {
             fail("expected timeout");
         }
         shadowOf(Looper.getMainLooper()).idle();
+        assertFalse("callable must not run after the waiter abandoned it", called.get());
+        assertEquals(null, released.get());
+    }
+
+    @Test
+    public void callOrRelease_releasesResultFinishedAfterTimeout() throws Exception {
+        AtomicReference<Object> released = new AtomicReference<>();
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<Exception> error = new AtomicReference<>();
+        Thread worker = new Thread(() -> {
+            try {
+                PlayerThread.callOrRelease(
+                    () -> {
+                        // Construction started in time but finishes only after the waiter timed out.
+                        assertTrue(done.await(5, TimeUnit.SECONDS));
+                        return "late-player";
+                    },
+                    200,
+                    released::set
+                );
+            } catch (Exception e) {
+                error.set(e);
+            } finally {
+                done.countDown();
+            }
+        });
+        worker.start();
+        long deadline = System.currentTimeMillis() + 5000;
+        // Run the posted callable as soon as it is queued (before the timeout); it blocks until the worker gives up.
+        while (released.get() == null && System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle();
+            Thread.sleep(5);
+        }
+        assertEquals(0, done.getCount());
+        if (error.get() == null) {
+            fail("expected timeout");
+        }
         assertEquals("late-player", released.get());
     }
 

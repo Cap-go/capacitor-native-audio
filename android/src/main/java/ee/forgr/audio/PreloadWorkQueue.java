@@ -79,6 +79,13 @@ final class PreloadWorkQueue {
         }
     }
 
+    /** True when no shutdown happened since {@code taskGeneration} was captured. */
+    boolean isCurrent(long taskGeneration) {
+        synchronized (lock) {
+            return !destroyed && taskGeneration == generation;
+        }
+    }
+
     /**
      * Runs {@code action} only if no shutdown happened since {@code taskGeneration} was captured.
      * The check and the action are serialized with {@link #shutdown(boolean)}.

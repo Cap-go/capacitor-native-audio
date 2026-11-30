@@ -42,6 +42,8 @@ public class RemoteAudioAsset extends AudioAsset {
     private Runnable currentTimeRunnable;
     private final Map<String, String> headers;
     private final CountDownLatch playersInitLatch = new CountDownLatch(1);
+    // Autoplay listeners waiting for STATE_READY; main thread only. Cleared on stop so a re-prepare cannot start playback.
+    private final Map<Player.Listener, ExoPlayer> pendingPlayListeners = new java.util.IdentityHashMap<>();
 
     public RemoteAudioAsset(NativeAudio owner, String assetId, Uri uri, int audioChannelNum, float volume, Map<String, String> headers)
         throws Exception {
@@ -193,24 +195,29 @@ public class RemoteAudioAsset extends AudioAsset {
                     @Override
                     public void run() {
                         if (!isPrepared) {
-                            player.addListener(
-                                new Player.Listener() {
-                                    @Override
-                                    public void onPlaybackStateChanged(int playbackState) {
-                                        if (playbackState == Player.STATE_READY) {
-                                            isPrepared = true;
-                                            try {
-                                                playInternal(player, time, volume);
-                                                startCurrentTimeUpdates();
-                                            } catch (Exception e) {
-                                                Log.e(TAG, "Error playing after prepare", e);
-                                            }
-                                        } else if (playbackState == Player.STATE_ENDED) {
-                                            notifyCompletion();
+                            Player.Listener autoplayListener = new Player.Listener() {
+                                @Override
+                                public void onPlaybackStateChanged(int playbackState) {
+                                    if (playbackState == Player.STATE_READY) {
+                                        isPrepared = true;
+                                        // One-shot: a later READY (after stop() re-prepares) must not replay.
+                                        player.removeListener(this);
+                                        if (pendingPlayListeners.remove(this) == null) {
+                                            return;
                                         }
+                                        try {
+                                            playInternal(player, time, volume);
+                                            startCurrentTimeUpdates();
+                                        } catch (Exception e) {
+                                            Log.e(TAG, "Error playing after prepare", e);
+                                        }
+                                    } else if (playbackState == Player.STATE_ENDED) {
+                                        notifyCompletion();
                                     }
                                 }
-                            );
+                            };
+                            pendingPlayListeners.put(autoplayListener, player);
+                            player.addListener(autoplayListener);
                         } else {
                             try {
                                 playInternal(player, time, volume);
@@ -224,6 +231,13 @@ public class RemoteAudioAsset extends AudioAsset {
             );
 
         playIndex = (playIndex + 1) % players.size();
+    }
+
+    private void cancelPendingAutoplay() {
+        for (Map.Entry<Player.Listener, ExoPlayer> entry : pendingPlayListeners.entrySet()) {
+            entry.getValue().removeListener(entry.getKey());
+        }
+        pendingPlayListeners.clear();
     }
 
     private void playInternal(final ExoPlayer player, final double time, final float volume) throws Exception {
@@ -297,6 +311,7 @@ public class RemoteAudioAsset extends AudioAsset {
                     @Override
                     public void run() {
                         cancelFade();
+                        cancelPendingAutoplay();
                         for (ExoPlayer player : players) {
                             if (player != null && player.isPlaying()) {
                                 player.stop();
@@ -697,6 +712,7 @@ public class RemoteAudioAsset extends AudioAsset {
                                         player.setVolume(0);
                                         player.stop();
                                         dispatchComplete();
+                                        cancelPendingAutoplay();
                                         initializePlayer(player);
                                         isPrepared = false;
                                         logger.verbose("Faded out to stop at time " + getCurrentPosition());

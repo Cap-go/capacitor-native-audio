@@ -71,6 +71,10 @@ final class PlayerThread {
         final AtomicBoolean abandoned = new AtomicBoolean(false);
 
         new Handler(Looper.getMainLooper()).post(() -> {
+            if (abandoned.get()) {
+                // The waiter already gave up before this ran: do not build a player nobody will use.
+                return;
+            }
             T value = null;
             try {
                 value = callable.call();
