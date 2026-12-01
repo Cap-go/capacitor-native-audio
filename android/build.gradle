@@ -62,6 +62,27 @@ repositories {
     mavenCentral()
 }
 
+// Robolectric otherwise downloads the android-all jar at test runtime with a bare HttpURLConnection
+// (no Gradle retry or cache), which fails the unit tests on transient network errors. Resolve it as a
+// normal Gradle dependency instead and run Robolectric offline against that copy.
+// Keep the version in sync with @Config(sdk = 28) in src/test and the Robolectric version below.
+configurations {
+    robolectricRuntime
+}
+
+def robolectricDepsDir = layout.buildDirectory.dir('robolectric-deps')
+
+tasks.register('prepareRobolectricRuntime', Copy) {
+    from configurations.robolectricRuntime
+    into robolectricDepsDir
+}
+
+android.testOptions.unitTests.all {
+    dependsOn 'prepareRobolectricRuntime'
+    systemProperty 'robolectric.offline', 'true'
+    systemProperty 'robolectric.dependency.dir', robolectricDepsDir.get().asFile.absolutePath
+}
+
 
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
@@ -71,6 +92,7 @@ dependencies {
     testImplementation 'org.robolectric:robolectric:4.17'
     testImplementation 'org.mockito:mockito-core:5.25.0'
     testImplementation 'androidx.test:core:1.7.0'
+    robolectricRuntime 'org.robolectric:android-all-instrumented:9-robolectric-4913185-2-i7@jar'
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation 'androidx.media3:media3-exoplayer:1.11.1'

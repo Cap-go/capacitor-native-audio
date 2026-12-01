@@ -135,6 +135,26 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
     // Background playback support
     private boolean backgroundPlayback = false;
 
+    private static final String ERROR_PRELOAD_CANCELLED = "Preload cancelled because the plugin was deinitialized";
+    private static final long STREAM_PLAYER_CREATE_TIMEOUT_MS = 10000;
+
+    private final PreloadWorkQueue preloadWorkQueue = new PreloadWorkQueue();
+    // Asset IDs whose load is in progress (preload worker or queue preload), so two loaders cannot claim the same ID.
+    // Each entry is owned by one loader; a preload reservation from an invalidated generation can be taken over.
+    private final ConcurrentHashMap<String, AssetReservation> pendingAssetIds = new ConcurrentHashMap<>();
+
+    private static final class AssetReservation {
+
+        // Queue loads run synchronously on the UI thread and are not invalidated by deinit.
+        static final long QUEUE_GENERATION = -1L;
+
+        final long generation;
+
+        AssetReservation(long generation) {
+            this.generation = generation;
+        }
+    }
+
     /**
      * Initializes plugin runtime state by obtaining the system {@link AudioManager}, preparing the asset map,
      * and recording the device's original audio mode without requesting audio focus.
@@ -193,6 +213,12 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
         } catch (Exception ex) {
             Log.e(TAG, "Error handling audio focus change", ex);
         }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        preloadWorkQueue.shutdown(true);
+        super.handleOnDestroy();
     }
 
     @Override
@@ -360,14 +386,14 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
      */
     @PluginMethod
     public void preload(final PluginCall call) {
-        this.getActivity().runOnUiThread(
-            new Runnable() {
-                @Override
-                public void run() {
-                    preloadAsset(call);
-                }
+        submitPreloadWork(call, (generation) -> {
+            try {
+                preloadAsset(call, generation);
+            } catch (Exception ex) {
+                Log.e(TAG, "Unexpected error in preload background task", ex);
+                call.reject("Preload failed: " + ex.getMessage());
             }
-        );
+        });
     }
 
     /**
@@ -392,163 +418,201 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
      */
     @PluginMethod
     public void playOnce(final PluginCall call) {
-        this.getActivity().runOnUiThread(
-            new Runnable() {
-                /**
-                 * Preloads a temporary audio asset, optionally plays it one time, and schedules automatic cleanup when playback completes.
-                 *
-                 * <p>The method generates a unique temporary assetId, validates options (path, volume, local/remote, headers),
-                 * loads the asset into the plugin's asset map, registers completion listeners to dispatch the completion event
-                 * and to unload/remove notification metadata and tracking state, and optionally deletes the source file from
-                 * safe application directories after playback. If configured, it also updates the media notification and returns
-                 * the generated `assetId` to the caller.
-                 */
-                @Override
-                public void run() {
+        submitPreloadWork(call, (generation) -> runPlayOnce(call, generation));
+    }
+
+    private void runPlayOnce(final PluginCall call, final long generation) {
+        try {
+            initSoundPool();
+
+            final String assetId = "playOnce_" + System.currentTimeMillis() + "_" + UUID.randomUUID().toString().substring(0, 8);
+
+            String assetPath = call.getString("assetPath");
+            if (!isStringValid(assetPath)) {
+                call.reject("Asset Path is missing - " + assetPath);
+                return;
+            }
+
+            final boolean autoPlay = call.getBoolean("autoPlay", true);
+            final boolean deleteAfterPlay = call.getBoolean("deleteAfterPlay", false);
+            float volume = call.getFloat(VOLUME, 1F);
+            boolean isLocalUrl = call.getBoolean("isUrl", false);
+            int audioChannelNum = 1;
+
+            playOnceAssets.add(assetId);
+
+            final Map<String, String> pendingMetadata = readNotificationMetadata(call.getObject(NOTIFICATION_METADATA));
+
+            try {
+                if (audioAssetList.containsKey(assetId)) {
+                    call.reject(ERROR_AUDIO_EXISTS + " - " + assetId);
+                    return;
+                }
+
+                JSObject headersObj = call.getObject("headers");
+                final AudioAsset asset = loadAudioAsset(assetId, assetPath, isLocalUrl, volume, audioChannelNum, headersObj);
+                if (asset instanceof RemoteAudioAsset) {
                     try {
-                        NativeAudio.this.initSoundPool();
+                        ((RemoteAudioAsset) asset).awaitPlayersInitialized();
+                    } catch (Exception e) {
+                        // Not published yet, so the catch below cannot find it in audioAssetList: release it here.
+                        releaseAssetQuietly(asset);
+                        throw e;
+                    }
+                }
+                // Published only in the generation-gated UI continuation below, so the deinit stop loop never sees
+                // (and never emits complete for) a one-shot whose playOnce() is about to be rejected as cancelled.
+                if (!preloadWorkQueue.isCurrent(generation)) {
+                    releaseCancelledPlayOnce(assetId, asset);
+                    call.reject(ERROR_PRELOAD_CANCELLED);
+                    return;
+                }
 
-                        // Generate unique temporary asset ID
-                        final String assetId =
-                            "playOnce_" + System.currentTimeMillis() + "_" + UUID.randomUUID().toString().substring(0, 8);
+                final String filePathToDelete = (deleteAfterPlay && assetPath.startsWith("file://")) ? assetPath : null;
 
-                        // Extract options
-                        String assetPath = call.getString("assetPath");
-                        if (!NativeAudio.this.isStringValid(assetPath)) {
-                            call.reject("Asset Path is missing - " + assetPath);
-                            return;
-                        }
+                asset.setCompletionListener(
+                    new AudioCompletionListener() {
+                        @Override
+                        public void onCompletion(String completedAssetId) {
+                            dispatchComplete(completedAssetId);
 
-                        boolean autoPlay = call.getBoolean("autoPlay", true);
-                        final boolean deleteAfterPlay = call.getBoolean("deleteAfterPlay", false);
-                        float volume = call.getFloat(VOLUME, 1F);
-                        boolean isLocalUrl = call.getBoolean("isUrl", false);
-                        int audioChannelNum = 1; // Single channel for playOnce
-
-                        // Track this as a playOnce asset
-                        NativeAudio.this.playOnceAssets.add(assetId);
-
-                        // Store notification metadata if provided
-                        JSObject metadata = call.getObject(NOTIFICATION_METADATA);
-                        if (metadata != null) {
-                            Map<String, String> metadataMap = new HashMap<>();
-                            if (metadata.has("title")) metadataMap.put("title", metadata.getString("title"));
-                            if (metadata.has("artist")) metadataMap.put("artist", metadata.getString("artist"));
-                            if (metadata.has("album")) metadataMap.put("album", metadata.getString("album"));
-                            if (metadata.has("artworkUrl")) metadataMap.put("artworkUrl", metadata.getString("artworkUrl"));
-                            if (!metadataMap.isEmpty()) {
-                                NativeAudio.this.notificationMetadataMap.put(assetId, metadataMap);
-                            }
-                        }
-
-                        // Preload the asset using the helper method
-                        try {
-                            // Check if asset already exists
-                            if (NativeAudio.this.audioAssetList.containsKey(assetId)) {
-                                call.reject(ERROR_AUDIO_EXISTS + " - " + assetId);
-                            }
-
-                            // Load the asset using the helper method
-                            JSObject headersObj = call.getObject("headers");
-                            AudioAsset asset = NativeAudio.this.loadAudioAsset(
-                                assetId,
-                                assetPath,
-                                isLocalUrl,
-                                volume,
-                                audioChannelNum,
-                                headersObj
-                            );
-
-                            // Add to asset list; completion listener is set below with cleanup
-                            NativeAudio.this.audioAssetList.put(assetId, asset);
-
-                            // Store the file path if we need to delete it later
-                            // Only delete local file:// URLs, not remote streaming URLs
-                            final String filePathToDelete = (deleteAfterPlay && assetPath.startsWith("file://")) ? assetPath : null;
-
-                            // Set up completion listener for automatic cleanup
-                            asset.setCompletionListener(
-                                new AudioCompletionListener() {
-                                    @Override
-                                    public void onCompletion(String completedAssetId) {
-                                        // Call the original completion dispatcher first
-                                        NativeAudio.this.dispatchComplete(completedAssetId);
-
-                                        // Then perform cleanup
-                                        NativeAudio.this.getActivity().runOnUiThread(() -> {
-                                            try {
-                                                // Unload the asset
-                                                AudioAsset assetToUnload = NativeAudio.this.audioAssetList.get(assetId);
-                                                if (assetToUnload != null) {
-                                                    assetToUnload.unload();
-                                                    NativeAudio.this.audioAssetList.remove(assetId);
-                                                }
-                                                NativeAudio.this.clearTrackedPlaybackState(assetId);
-
-                                                // Remove from tracking sets
-                                                NativeAudio.this.playOnceAssets.remove(assetId);
-                                                NativeAudio.this.notificationMetadataMap.remove(assetId);
-
-                                                // Clear notification if this was the currently playing asset
-                                                if (assetId.equals(NativeAudio.this.currentlyPlayingAssetId)) {
-                                                    NativeAudio.this.clearNotification();
-                                                    NativeAudio.this.currentlyPlayingAssetId = null;
-                                                }
-
-                                                // Delete file if requested
-                                                if (filePathToDelete != null) {
-                                                    try {
-                                                        File fileToDelete = new File(URI.create(filePathToDelete));
-                                                        if (fileToDelete.exists() && fileToDelete.delete()) {
-                                                            Log.d(TAG, "Deleted file after playOnce: " + filePathToDelete);
-                                                        }
-                                                    } catch (Exception e) {
-                                                        Log.e(TAG, "Error deleting file after playOnce: " + filePathToDelete, e);
-                                                    }
-                                                }
-                                            } catch (Exception e) {
-                                                Log.e(TAG, "Error during playOnce cleanup: " + e.getMessage());
-                                            }
-                                        });
+                            getActivity().runOnUiThread(() -> {
+                                try {
+                                    AudioAsset assetToUnload = audioAssetList.get(assetId);
+                                    if (assetToUnload != null) {
+                                        assetToUnload.unload();
+                                        audioAssetList.remove(assetId);
                                     }
-                                }
-                            );
+                                    clearTrackedPlaybackState(assetId);
+                                    playOnceAssets.remove(assetId);
+                                    notificationMetadataMap.remove(assetId);
 
-                            // Auto-play if requested
-                            if (autoPlay) {
+                                    if (assetId.equals(currentlyPlayingAssetId)) {
+                                        clearNotification();
+                                        currentlyPlayingAssetId = null;
+                                    }
+
+                                    if (filePathToDelete != null) {
+                                        try {
+                                            File fileToDelete = new File(URI.create(filePathToDelete));
+                                            if (fileToDelete.exists() && fileToDelete.delete()) {
+                                                Log.d(TAG, "Deleted file after playOnce: " + filePathToDelete);
+                                            }
+                                        } catch (Exception e) {
+                                            Log.e(TAG, "Error deleting file after playOnce: " + filePathToDelete, e);
+                                        }
+                                    }
+                                } catch (Exception e) {
+                                    Log.e(TAG, "Error during playOnce cleanup: " + e.getMessage());
+                                }
+                            });
+                        }
+                    }
+                );
+
+                getActivity().runOnUiThread(() -> {
+                    try {
+                        final Exception[] startError = new Exception[1];
+                        // Serialized with deinit/destroy: publish and optional playback stay off the asset list until this runs.
+                        boolean current = preloadWorkQueue.runIfCurrent(generation, () -> {
+                            publishAsset(assetId, asset, pendingMetadata);
+                            if (!autoPlay) {
+                                return;
+                            }
+                            try {
                                 asset.play(0.0);
                                 updateTrackedPlaybackState(assetId, PlaybackStateCompat.STATE_PLAYING);
-
-                                // Update notification if enabled
                                 if (showNotification) {
                                     currentlyPlayingAssetId = assetId;
                                     updateNotification(assetId);
                                 }
-                                NativeAudio.this.notifyPlaybackState(assetId, "playOnce");
+                                notifyPlaybackState(assetId, "playOnce");
+                            } catch (Exception ex) {
+                                startError[0] = ex;
                             }
-
-                            // Return the generated assetId
-                            JSObject result = new JSObject();
-                            result.put(ASSET_ID, assetId);
-                            call.resolve(result);
-                        } catch (Exception ex) {
-                            // Cleanup on failure
-                            NativeAudio.this.playOnceAssets.remove(assetId);
-                            NativeAudio.this.notificationMetadataMap.remove(assetId);
-                            AudioAsset failedAsset = NativeAudio.this.audioAssetList.get(assetId);
-                            if (failedAsset != null) {
-                                failedAsset.unload();
-                                NativeAudio.this.audioAssetList.remove(assetId);
-                            }
-                            NativeAudio.this.clearTrackedPlaybackState(assetId);
-                            call.reject("Failed to load asset for playOnce: " + ex.getMessage());
+                        });
+                        if (!current) {
+                            releaseCancelledPlayOnce(assetId, asset);
+                            call.reject(ERROR_PRELOAD_CANCELLED);
+                            return;
                         }
+                        if (startError[0] != null) {
+                            throw startError[0];
+                        }
+
+                        JSObject result = new JSObject();
+                        result.put(ASSET_ID, assetId);
+                        call.resolve(result);
                     } catch (Exception ex) {
-                        call.reject(ex.getMessage());
+                        playOnceAssets.remove(assetId);
+                        notificationMetadataMap.remove(assetId);
+                        AudioAsset failedAsset = audioAssetList.get(assetId);
+                        if (failedAsset != null) {
+                            try {
+                                failedAsset.unload();
+                            } catch (Exception unloadEx) {
+                                Log.e(TAG, "Failed to unload playOnce asset after playback error", unloadEx);
+                            }
+                            audioAssetList.remove(assetId);
+                        }
+                        clearTrackedPlaybackState(assetId);
+                        call.reject("Failed to start playOnce playback: " + ex.getMessage());
                     }
+                });
+            } catch (Exception ex) {
+                playOnceAssets.remove(assetId);
+                notificationMetadataMap.remove(assetId);
+                AudioAsset failedAsset = audioAssetList.get(assetId);
+                if (failedAsset != null) {
+                    failedAsset.unload();
+                    audioAssetList.remove(assetId);
+                }
+                clearTrackedPlaybackState(assetId);
+                if (!preloadWorkQueue.isCurrent(generation)) {
+                    call.reject(ERROR_PRELOAD_CANCELLED);
+                } else {
+                    call.reject("Failed to load asset for playOnce: " + ex.getMessage());
                 }
             }
-        );
+        } catch (Exception ex) {
+            call.reject(ex.getMessage());
+        }
+    }
+
+    private void releaseCancelledPlayOnce(String assetId, AudioAsset asset) {
+        audioAssetList.remove(assetId, asset);
+        playOnceAssets.remove(assetId);
+        notificationMetadataMap.remove(assetId);
+        clearTrackedPlaybackState(assetId);
+        releaseAssetQuietly(asset);
+    }
+
+    /** Claims {@code assetId} for one loader. Returns false when another live load owns it. */
+    private boolean reserveAssetId(String assetId, AssetReservation mine) {
+        AssetReservation owner = pendingAssetIds.compute(assetId, (key, current) -> {
+            if (current == null) {
+                return mine;
+            }
+            boolean staleOwner = current.generation != AssetReservation.QUEUE_GENERATION && !preloadWorkQueue.isCurrent(current.generation);
+            return staleOwner ? mine : current;
+        });
+        return owner == mine;
+    }
+
+    private void releaseAssetId(String assetId, AssetReservation mine) {
+        pendingAssetIds.remove(assetId, mine);
+    }
+
+    private void releaseAssetQuietly(AudioAsset asset) {
+        if (asset == null) {
+            return;
+        }
+        try {
+            // Never played or published: free resources without emitting complete for a same-ID replacement.
+            asset.releaseWithoutComplete();
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to release cancelled asset", e);
+        }
     }
 
     /**
@@ -1259,12 +1323,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
      *
      * @param call the PluginCall containing asset parameters and options
      */
-    private void preloadAsset(PluginCall call) {
-        float volume = 1F;
-        int audioChannelNum = 1;
-        JSObject status = new JSObject();
-        status.put("STATUS", "OK");
-
+    private void preloadAsset(PluginCall call, long generation) {
         try {
             initSoundPool();
 
@@ -1288,46 +1347,109 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
                 "Preloading asset: " + audioId + ", path: " + assetPath + ", isLocalUrl: " + isLocalUrl + ", isComplex: " + isComplex
             );
 
-            if (audioAssetList.containsKey(audioId)) {
+            final AssetReservation reservation = new AssetReservation(generation);
+            if (!reserveAssetId(audioId, reservation)) {
                 call.reject(ERROR_AUDIO_EXISTS + " - " + audioId);
                 return;
             }
+            try {
+                // Checked under the reservation: a loader that finished first has already published its asset.
+                if (audioAssetList.containsKey(audioId)) {
+                    call.reject(ERROR_AUDIO_EXISTS + " - " + audioId);
+                    return;
+                }
+                preloadReservedAsset(call, generation, audioId, assetPath, isLocalUrl, isComplex);
+            } finally {
+                releaseAssetId(audioId, reservation);
+            }
+        } catch (Exception ex) {
+            Log.e("AudioPlugin", "Error in preloadAsset", ex);
+            call.reject("Error in preloadAsset: " + ex.getMessage());
+        }
+    }
 
+    private void preloadReservedAsset(
+        PluginCall call,
+        long generation,
+        String audioId,
+        String assetPath,
+        boolean isLocalUrl,
+        boolean isComplex
+    ) {
+        float volume = 1F;
+        int audioChannelNum = 1;
+        JSObject status = new JSObject();
+        status.put("STATUS", "OK");
+        try {
             if (isComplex) {
                 volume = call.getFloat(VOLUME, 1F);
                 audioChannelNum = call.getInt(AUDIO_CHANNEL_NUM, 1);
             }
 
-            // Store notification metadata if provided
-            JSObject metadata = call.getObject(NOTIFICATION_METADATA);
-            if (metadata != null) {
-                Map<String, String> metadataMap = new HashMap<>();
-                if (metadata.has("title")) metadataMap.put("title", metadata.getString("title"));
-                if (metadata.has("artist")) metadataMap.put("artist", metadata.getString("artist"));
-                if (metadata.has("album")) metadataMap.put("album", metadata.getString("album"));
-                if (metadata.has("artworkUrl")) metadataMap.put("artworkUrl", metadata.getString("artworkUrl"));
-                if (!metadataMap.isEmpty()) {
-                    notificationMetadataMap.put(audioId, metadataMap);
-                }
-            }
+            // Installed together with the asset under the generation gate below, never earlier.
+            final Map<String, String> metadataMap = readNotificationMetadata(call.getObject(NOTIFICATION_METADATA));
 
             // Use the helper method to load the asset
             JSObject headersObj = call.getObject("headers");
             AudioAsset asset = loadAudioAsset(audioId, assetPath, isLocalUrl, volume, audioChannelNum, headersObj);
 
             if (asset == null) {
-                call.reject("Failed to load asset");
+                call.reject(preloadWorkQueue.isCurrent(generation) ? "Failed to load asset" : ERROR_PRELOAD_CANCELLED);
                 return;
             }
 
-            // Set completion listener and add to asset list
+            if (asset instanceof RemoteAudioAsset) {
+                try {
+                    ((RemoteAudioAsset) asset).awaitPlayersInitialized();
+                } catch (Exception e) {
+                    releaseAssetQuietly(asset);
+                    throw e;
+                }
+            }
+
+            // Set completion listener and add to asset list, unless deinit/destroy ran during the load
             asset.setCompletionListener(this::dispatchComplete);
-            audioAssetList.put(audioId, asset);
+            if (!preloadWorkQueue.runIfCurrent(generation, () -> publishAsset(audioId, asset, metadataMap))) {
+                releaseAssetQuietly(asset);
+                call.reject(ERROR_PRELOAD_CANCELLED);
+                return;
+            }
             call.resolve(status);
         } catch (Exception ex) {
+            if (!preloadWorkQueue.isCurrent(generation)) {
+                // Teardown interrupted or invalidated this load; report it as cancelled, not as a load error.
+                call.reject(ERROR_PRELOAD_CANCELLED);
+                return;
+            }
             Log.e("AudioPlugin", "Error in preloadAsset", ex);
             call.reject("Error in preloadAsset: " + ex.getMessage());
         }
+    }
+
+    /** Returns the notification metadata of a preload call, or null when none was supplied. */
+    private static Map<String, String> readNotificationMetadata(JSObject metadata) {
+        if (metadata == null) {
+            return null;
+        }
+        Map<String, String> metadataMap = new HashMap<>();
+        if (metadata.has("title")) metadataMap.put("title", metadata.getString("title"));
+        if (metadata.has("artist")) metadataMap.put("artist", metadata.getString("artist"));
+        if (metadata.has("album")) metadataMap.put("album", metadata.getString("album"));
+        if (metadata.has("artworkUrl")) metadataMap.put("artworkUrl", metadata.getString("artworkUrl"));
+        return metadataMap.isEmpty() ? null : metadataMap;
+    }
+
+    /**
+     * Publishes a loaded asset and its notification metadata together. Clears any leftover metadata for the ID
+     * (for example from a stale, invalidated load) when the new asset has none.
+     */
+    private void publishAsset(String assetId, AudioAsset asset, Map<String, String> metadataMap) {
+        if (metadataMap != null) {
+            notificationMetadataMap.put(assetId, metadataMap);
+        } else {
+            notificationMetadataMap.remove(assetId);
+        }
+        audioAssetList.put(assetId, asset);
     }
 
     private void playOrLoop(String action, final PluginCall call) {
@@ -1441,6 +1563,12 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
         }
     }
 
+    private void submitPreloadWork(final PluginCall call, PreloadWorkQueue.Work work) {
+        if (!preloadWorkQueue.submit(work, () -> call.reject(ERROR_PRELOAD_CANCELLED))) {
+            call.reject("Preload executor unavailable");
+        }
+    }
+
     static boolean isStringValid(String value) {
         return value != null && !value.isEmpty() && !"null".equals(value);
     }
@@ -1496,7 +1624,12 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
      * @param headers Optional HTTP headers for the request
      * @return The created AudioAsset, or null if creation failed
      */
-    private AudioAsset createStreamAudioAsset(String audioId, Uri uri, float volume, java.util.Map<String, String> headers) {
+    /**
+     * Returns null only when HLS support is not part of this build. Construction failures (including the
+     * main-looper timeout) are thrown so the caller reports the real cause.
+     */
+    private AudioAsset createStreamAudioAsset(String audioId, Uri uri, float volume, java.util.Map<String, String> headers)
+        throws Exception {
         try {
             Class<?> streamAudioAssetClass = Class.forName("ee.forgr.audio.StreamAudioAsset");
             java.lang.reflect.Constructor<?> constructor = streamAudioAssetClass.getConstructor(
@@ -1506,13 +1639,23 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
                 float.class,
                 java.util.Map.class
             );
-            return (AudioAsset) constructor.newInstance(this, audioId, uri, volume, headers);
+            // ExoPlayer binds to the creating thread's looper (main when created from the preload worker) and
+            // throws on calls from any other thread, so build and initialize the stream player on the main looper.
+            return PlayerThread.callOrRelease(
+                () -> (AudioAsset) constructor.newInstance(this, audioId, uri, volume, headers),
+                STREAM_PLAYER_CREATE_TIMEOUT_MS,
+                AudioAsset::unload
+            );
         } catch (ClassNotFoundException e) {
             Log.e(TAG, "StreamAudioAsset class not found. HLS support is not included in this build.", e);
             return null;
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            Log.e(TAG, "Failed to create StreamAudioAsset", cause);
+            throw new Exception("Failed to create HLS stream player: " + cause.getMessage(), cause);
         } catch (Exception e) {
             Log.e(TAG, "Failed to create StreamAudioAsset", e);
-            return null;
+            throw new Exception("Failed to create HLS stream player: " + e.getMessage(), e);
         }
     }
 
@@ -1572,6 +1715,9 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
 
     @PluginMethod
     public void deinitPlugin(final PluginCall call) {
+        // Invalidate in-flight preload/playOnce work and reject queued calls first, so nothing loaded later
+        // is published or started after teardown, even if a step below throws.
+        preloadWorkQueue.shutdown(false);
         try {
             // Stop all playing audio
             if (audioAssetList != null) {
@@ -2699,6 +2845,9 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
         } catch (Exception e) {
             if (call != null) {
                 call.reject("Failed to move queue: " + e.getMessage());
+            } else {
+                // Automatic advance has no caller to reject: the queue stays on its current index.
+                Log.w(TAG, "Queue advance (" + reason + ") failed, staying on current item: " + e.getMessage());
             }
         }
     }
@@ -2728,23 +2877,32 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
         if (!isStringValid(assetId) || !isStringValid(assetPath) || audioAssetList.containsKey(assetId)) {
             return;
         }
+        // A preload() for the same ID is still loading on the worker: fail before the caller changes queue state.
+        final AssetReservation reservation = new AssetReservation(AssetReservation.QUEUE_GENERATION);
+        if (!reserveAssetId(assetId, reservation)) {
+            if (audioAssetList.containsKey(assetId)) {
+                // Published meanwhile; the reservation holder is a duplicate preload that will be rejected.
+                return;
+            }
+            throw new Exception("Queue asset is still loading: " + assetId);
+        }
+        try {
+            // Checked under the reservation so a preload that published first is reused, not replaced and leaked.
+            if (audioAssetList.containsKey(assetId)) {
+                return;
+            }
+            preloadReservedQueueItem(item, assetId, assetPath);
+        } finally {
+            releaseAssetId(assetId, reservation);
+        }
+    }
 
+    private void preloadReservedQueueItem(JSObject item, String assetId, String assetPath) throws Exception {
         boolean isLocalUrl = item.optBoolean("isUrl", false);
         float volume = (float) item.optDouble(VOLUME, 1.0);
         int audioChannelNum = item.optInt(AUDIO_CHANNEL_NUM, 1);
         JSObject headersObj = item.getJSObject("headers");
-
-        JSObject metadata = item.getJSObject(NOTIFICATION_METADATA);
-        if (metadata != null) {
-            Map<String, String> metadataMap = new HashMap<>();
-            if (metadata.has("title")) metadataMap.put("title", metadata.getString("title"));
-            if (metadata.has("artist")) metadataMap.put("artist", metadata.getString("artist"));
-            if (metadata.has("album")) metadataMap.put("album", metadata.getString("album"));
-            if (metadata.has("artworkUrl")) metadataMap.put("artworkUrl", metadata.getString("artworkUrl"));
-            if (!metadataMap.isEmpty()) {
-                notificationMetadataMap.put(assetId, metadataMap);
-            }
-        }
+        Map<String, String> metadataMap = readNotificationMetadata(item.getJSObject(NOTIFICATION_METADATA));
 
         AudioAsset asset = loadAudioAsset(assetId, assetPath, isLocalUrl, volume, audioChannelNum, headersObj);
         if (asset == null) {
@@ -2754,7 +2912,8 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
             ((RemoteAudioAsset) asset).awaitPlayersInitialized();
         }
         asset.setCompletionListener(this::dispatchComplete);
-        audioAssetList.put(assetId, asset);
+        // Metadata is installed only together with the loaded asset.
+        publishAsset(assetId, asset, metadataMap);
     }
 
     private JSObject buildQueueState() {

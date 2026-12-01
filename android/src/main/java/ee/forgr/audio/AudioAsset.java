@@ -43,6 +43,8 @@ public class AudioAsset implements AutoCloseable {
     }
 
     protected FadeState fadeState = FadeState.NONE;
+    // Set by releaseWithoutComplete(); read from UI and worker threads.
+    private volatile boolean completeSuppressed = false;
 
     protected final float zeroVolume = 0.001f;
     protected final float maxVolume = 1.0f;
@@ -66,7 +68,20 @@ public class AudioAsset implements AutoCloseable {
         }
     }
 
+    /**
+     * Frees native resources of an asset that was never published or played (cancelled preload/playOnce).
+     * Suppresses the complete event that stop() would otherwise emit, so a replacement asset or queue item
+     * with the same ID is not advanced or notified.
+     */
+    public void releaseWithoutComplete() throws Exception {
+        completeSuppressed = true;
+        unload();
+    }
+
     public void dispatchComplete() {
+        if (completeSuppressed) {
+            return;
+        }
         if (dispatchedCompleteMap.getOrDefault(this.assetId, false)) {
             return;
         }
@@ -257,7 +272,7 @@ public class AudioAsset implements AutoCloseable {
     }
 
     protected void notifyCompletion() {
-        if (completionListener != null) {
+        if (completionListener != null && !completeSuppressed) {
             completionListener.onCompletion(this.assetId);
         }
     }
