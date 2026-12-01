@@ -68,9 +68,9 @@ public class PreloadWorkQueueTest {
     public void temporaryShutdown_acceptsLaterWork() throws Exception {
         PreloadWorkQueue queue = new PreloadWorkQueue();
         queue.shutdown(false);
-        CountDownLatch ran = new CountDownLatch(1);
-        AtomicBoolean current = new AtomicBoolean(false);
         try {
+            CountDownLatch ran = new CountDownLatch(1);
+            AtomicBoolean current = new AtomicBoolean(false);
             assertTrue(
                 queue.submit(
                     (generation) -> {

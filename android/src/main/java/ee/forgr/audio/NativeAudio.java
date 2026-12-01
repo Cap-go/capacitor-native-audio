@@ -441,17 +441,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
 
             playOnceAssets.add(assetId);
 
-            JSObject metadata = call.getObject(NOTIFICATION_METADATA);
-            if (metadata != null) {
-                Map<String, String> metadataMap = new HashMap<>();
-                if (metadata.has("title")) metadataMap.put("title", metadata.getString("title"));
-                if (metadata.has("artist")) metadataMap.put("artist", metadata.getString("artist"));
-                if (metadata.has("album")) metadataMap.put("album", metadata.getString("album"));
-                if (metadata.has("artworkUrl")) metadataMap.put("artworkUrl", metadata.getString("artworkUrl"));
-                if (!metadataMap.isEmpty()) {
-                    notificationMetadataMap.put(assetId, metadataMap);
-                }
-            }
+            final Map<String, String> pendingMetadata = readNotificationMetadata(call.getObject(NOTIFICATION_METADATA));
 
             try {
                 if (audioAssetList.containsKey(assetId)) {
@@ -461,10 +451,12 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
 
                 JSObject headersObj = call.getObject("headers");
                 final AudioAsset asset = loadAudioAsset(assetId, assetPath, isLocalUrl, volume, audioChannelNum, headersObj);
+                if (asset instanceof RemoteAudioAsset) {
+                    ((RemoteAudioAsset) asset).awaitPlayersInitialized();
+                }
                 // Published only in the generation-gated UI continuation below, so the deinit stop loop never sees
                 // (and never emits complete for) a one-shot whose playOnce() is about to be rejected as cancelled.
                 if (!preloadWorkQueue.isCurrent(generation)) {
-                    // deinitPlugin() or onDestroy ran while this asset was preparing: drop it instead of publishing it.
                     releaseCancelledPlayOnce(assetId, asset);
                     call.reject(ERROR_PRELOAD_CANCELLED);
                     return;
@@ -515,9 +507,9 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
                 getActivity().runOnUiThread(() -> {
                     try {
                         final Exception[] startError = new Exception[1];
-                        // Serialized with deinit/destroy: a stale continuation never starts playback after teardown.
+                        // Serialized with deinit/destroy: publish and optional playback stay off the asset list until this runs.
                         boolean current = preloadWorkQueue.runIfCurrent(generation, () -> {
-                            audioAssetList.put(assetId, asset);
+                            publishAsset(assetId, asset, pendingMetadata);
                             if (!autoPlay) {
                                 return;
                             }
@@ -1400,10 +1392,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
                 return;
             }
 
-            // Set completion listener and add to asset list, unless deinit/destroy ran during the load
-            asset.setCompletionListener(this::dispatchComplete);
             if (asset instanceof RemoteAudioAsset) {
-                // Publish only once the ExoPlayers exist, so queue selection cannot play an asset with no player.
                 try {
                     ((RemoteAudioAsset) asset).awaitPlayersInitialized();
                 } catch (Exception e) {
@@ -1411,6 +1400,9 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
                     throw e;
                 }
             }
+
+            // Set completion listener and add to asset list, unless deinit/destroy ran during the load
+            asset.setCompletionListener(this::dispatchComplete);
             if (!preloadWorkQueue.runIfCurrent(generation, () -> publishAsset(audioId, asset, metadataMap))) {
                 releaseAssetQuietly(asset);
                 call.reject(ERROR_PRELOAD_CANCELLED);

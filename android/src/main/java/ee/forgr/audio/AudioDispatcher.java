@@ -89,6 +89,9 @@ public class AudioDispatcher
     }
 
     public void stop() throws Exception {
+        if (mediaState == PENDING_PLAY || mediaState == PENDING_LOOP) {
+            mediaState = INVALID;
+        }
         if (mediaPlayer.isPlaying()) {
             mediaState = INVALID;
             mediaPlayer.pause();
