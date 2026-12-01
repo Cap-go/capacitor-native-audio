@@ -30,7 +30,7 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 
 ## Why pick Native Audio?
 
-**`@capgo/capacitor-native-audio`** is the free, native Capacitor 8 audio stack for sound effects, music, podcasts, and guided audio in one plugin. Keep your existing `preload` / `play` workflow and add lock screen playback, queues, and UI sync without switching packages.
+**`@capgo/capacitor-native-audio`** is the free, native Capacitor 9 audio stack for sound effects, music, podcasts, and guided audio in one plugin. Keep your existing `preload` / `play` workflow and add lock screen playback, queues, and UI sync without switching packages.
 
 Full reference: [capgo.app/docs/plugins/native-audio/](https://capgo.app/docs/plugins/native-audio/)
 
@@ -94,7 +94,7 @@ Click on video to see example 💥
 
 ## Why Native Audio?
 
-Pick `@capgo/capacitor-native-audio` when you need one **free**, **native** audio stack for Capacitor 8: sound effects, long-form music, podcasts, and guided audio in the same plugin. You keep your existing `preload`/`play` flow, and you can add queues, lock screen controls, and UI sync helpers without switching plugins.
+Pick `@capgo/capacitor-native-audio` when you need one **free**, **native** audio stack for Capacitor 9: sound effects, long-form music, podcasts, and guided audio in the same plugin. You keep your existing `preload`/`play` flow, and you can add queues, lock screen controls, and UI sync helpers without switching plugins.
 
 ### New in 8.5: playlist and UI sync
 
@@ -113,7 +113,7 @@ The only **free**, **full-featured** audio playback plugin for Capacitor:
 - **Background playback** - Continue playing when app is backgrounded
 - **Notification center display** - Show audio metadata in iOS Control Center and Android notifications
 - **Position tracking** - Real-time currentTime events (100ms intervals)
-- **Modern package management** - Supports both Swift Package Manager (SPM) and CocoaPods (SPM-ready for Capacitor 8)
+- **Modern package management** - Supports both Swift Package Manager (SPM) and CocoaPods (SPM-ready for Capacitor 9)
 - **Same JavaScript API** - Compatible interface with paid alternatives
 - **Support player notification center** - Play, pause, show cover for your user when long playing audio.
 
@@ -142,12 +142,26 @@ The most complete doc is available here: https://capgo.app/docs/plugins/native-a
 
 | Plugin version | Capacitor compatibility | Maintained |
 | -------------- | ----------------------- | ---------- |
-| v8.\*.\*       | v8.\*.\*                | ✅          |
+| v9.\*.\* | v9.\*.\* | ✅ |
+| v8.\*.\* | v8.\*.\* | On demand |
 | v7.\*.\*       | v7.\*.\*                | On demand   |
 | v6.\*.\*       | v6.\*.\*                | ❌          |
 | v5.\*.\*       | v5.\*.\*                | ❌          |
 
-> **Note:** The major version of this plugin follows the major version of Capacitor. Use the version that matches your Capacitor installation (e.g., plugin v8 for Capacitor 8). Only the latest major version is actively maintained.
+> **Note:** The major version of this plugin follows the major version of Capacitor. Use the version that matches your Capacitor installation (e.g., plugin v9 for Capacitor 9). Only the latest major version is actively maintained.
+
+## Migrating from v8 to v9
+
+v9 of `@capgo/capacitor-native-audio` targets Capacitor 9. Update Capacitor and this plugin together, then sync the native projects:
+
+```bash
+npm install @capacitor/core@^9.0.0 @capacitor/cli@^9.0.0 @capacitor/ios@^9.0.0 @capacitor/android@^9.0.0 @capgo/capacitor-native-audio@^9.0.0
+npx cap sync
+```
+
+Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compileSdk 37. Follow the official [Capacitor 9 update guide](https://capacitorjs.com/docs/updating/9-0) for the app side changes.
+
+No plugin API was removed: the JavaScript API of v9 is the same as v8.
 
 ## Installation
 
@@ -187,7 +201,7 @@ On iOS, Android and Web, no further steps are needed.
 
 ### Swift Package Manager
 
-You can also consume the iOS implementation via Swift Package Manager. In Xcode open **File → Add Package…**, point it at `https://github.com/Cap-go/capacitor-native-audio.git`, and select the `CapgoCapacitorNativeAudio` library product. The package supports iOS 14 and newer alongside Capacitor 8.
+You can also consume the iOS implementation via Swift Package Manager. In Xcode open **File → Add Package…**, point it at `https://github.com/Cap-go/capacitor-native-audio.git`, and select the `CapgoCapacitorNativeAudio` library product. The package supports iOS 16 and newer alongside Capacitor 9.
 
 ## Configuration
 

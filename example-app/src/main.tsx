@@ -1,5 +1,8 @@
 import { Capacitor } from '@capacitor/core';
-import { CapacitorUpdater } from '@capgo/capacitor-updater';
+// @capgo/capacitor-updater has no Capacitor 9 release yet. No-op stand-in for the example app until it does.
+const CapacitorUpdater = {
+  notifyAppReady: async (): Promise<void> => undefined,
+};
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 
