@@ -452,7 +452,13 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
                 JSObject headersObj = call.getObject("headers");
                 final AudioAsset asset = loadAudioAsset(assetId, assetPath, isLocalUrl, volume, audioChannelNum, headersObj);
                 if (asset instanceof RemoteAudioAsset) {
-                    ((RemoteAudioAsset) asset).awaitPlayersInitialized();
+                    try {
+                        ((RemoteAudioAsset) asset).awaitPlayersInitialized();
+                    } catch (Exception e) {
+                        // Not published yet, so the catch below cannot find it in audioAssetList: release it here.
+                        releaseAssetQuietly(asset);
+                        throw e;
+                    }
                 }
                 // Published only in the generation-gated UI continuation below, so the deinit stop loop never sees
                 // (and never emits complete for) a one-shot whose playOnce() is about to be rejected as cancelled.
