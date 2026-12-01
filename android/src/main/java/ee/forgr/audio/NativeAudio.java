@@ -461,7 +461,9 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
 
                 JSObject headersObj = call.getObject("headers");
                 final AudioAsset asset = loadAudioAsset(assetId, assetPath, isLocalUrl, volume, audioChannelNum, headersObj);
-                if (!preloadWorkQueue.runIfCurrent(generation, () -> audioAssetList.put(assetId, asset))) {
+                // Published only in the generation-gated UI continuation below, so the deinit stop loop never sees
+                // (and never emits complete for) a one-shot whose playOnce() is about to be rejected as cancelled.
+                if (!preloadWorkQueue.isCurrent(generation)) {
                     // deinitPlugin() or onDestroy ran while this asset was preparing: drop it instead of publishing it.
                     releaseCancelledPlayOnce(assetId, asset);
                     call.reject(ERROR_PRELOAD_CANCELLED);
@@ -515,6 +517,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
                         final Exception[] startError = new Exception[1];
                         // Serialized with deinit/destroy: a stale continuation never starts playback after teardown.
                         boolean current = preloadWorkQueue.runIfCurrent(generation, () -> {
+                            audioAssetList.put(assetId, asset);
                             if (!autoPlay) {
                                 return;
                             }
@@ -1379,52 +1382,42 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
         int audioChannelNum = 1;
         JSObject status = new JSObject();
         status.put("STATUS", "OK");
-        Map<String, String> storedMetadata = null;
-
         try {
             if (isComplex) {
                 volume = call.getFloat(VOLUME, 1F);
                 audioChannelNum = call.getInt(AUDIO_CHANNEL_NUM, 1);
             }
 
-            // Store notification metadata if provided (only while this generation is still live)
-            JSObject metadata = call.getObject(NOTIFICATION_METADATA);
-            if (metadata != null) {
-                Map<String, String> metadataMap = new HashMap<>();
-                if (metadata.has("title")) metadataMap.put("title", metadata.getString("title"));
-                if (metadata.has("artist")) metadataMap.put("artist", metadata.getString("artist"));
-                if (metadata.has("album")) metadataMap.put("album", metadata.getString("album"));
-                if (metadata.has("artworkUrl")) metadataMap.put("artworkUrl", metadata.getString("artworkUrl"));
-                if (!metadataMap.isEmpty()) {
-                    if (!preloadWorkQueue.runIfCurrent(generation, () -> notificationMetadataMap.put(audioId, metadataMap))) {
-                        call.reject(ERROR_PRELOAD_CANCELLED);
-                        return;
-                    }
-                    storedMetadata = metadataMap;
-                }
-            }
+            // Installed together with the asset under the generation gate below, never earlier.
+            final Map<String, String> metadataMap = readNotificationMetadata(call.getObject(NOTIFICATION_METADATA));
 
             // Use the helper method to load the asset
             JSObject headersObj = call.getObject("headers");
             AudioAsset asset = loadAudioAsset(audioId, assetPath, isLocalUrl, volume, audioChannelNum, headersObj);
 
             if (asset == null) {
-                removeOwnMetadata(audioId, storedMetadata);
                 call.reject(preloadWorkQueue.isCurrent(generation) ? "Failed to load asset" : ERROR_PRELOAD_CANCELLED);
                 return;
             }
 
             // Set completion listener and add to asset list, unless deinit/destroy ran during the load
             asset.setCompletionListener(this::dispatchComplete);
-            if (!preloadWorkQueue.runIfCurrent(generation, () -> audioAssetList.put(audioId, asset))) {
-                removeOwnMetadata(audioId, storedMetadata);
+            if (asset instanceof RemoteAudioAsset) {
+                // Publish only once the ExoPlayers exist, so queue selection cannot play an asset with no player.
+                try {
+                    ((RemoteAudioAsset) asset).awaitPlayersInitialized();
+                } catch (Exception e) {
+                    releaseAssetQuietly(asset);
+                    throw e;
+                }
+            }
+            if (!preloadWorkQueue.runIfCurrent(generation, () -> publishAsset(audioId, asset, metadataMap))) {
                 releaseAssetQuietly(asset);
                 call.reject(ERROR_PRELOAD_CANCELLED);
                 return;
             }
             call.resolve(status);
         } catch (Exception ex) {
-            removeOwnMetadata(audioId, storedMetadata);
             if (!preloadWorkQueue.isCurrent(generation)) {
                 // Teardown interrupted or invalidated this load; report it as cancelled, not as a load error.
                 call.reject(ERROR_PRELOAD_CANCELLED);
@@ -1435,11 +1428,30 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
         }
     }
 
-    private void removeOwnMetadata(String audioId, Map<String, String> storedMetadata) {
-        if (storedMetadata != null) {
-            // Identity, not equals(): a newer loader may have stored an equal but distinct map for the same ID.
-            notificationMetadataMap.computeIfPresent(audioId, (key, current) -> current == storedMetadata ? null : current);
+    /** Returns the notification metadata of a preload call, or null when none was supplied. */
+    private static Map<String, String> readNotificationMetadata(JSObject metadata) {
+        if (metadata == null) {
+            return null;
         }
+        Map<String, String> metadataMap = new HashMap<>();
+        if (metadata.has("title")) metadataMap.put("title", metadata.getString("title"));
+        if (metadata.has("artist")) metadataMap.put("artist", metadata.getString("artist"));
+        if (metadata.has("album")) metadataMap.put("album", metadata.getString("album"));
+        if (metadata.has("artworkUrl")) metadataMap.put("artworkUrl", metadata.getString("artworkUrl"));
+        return metadataMap.isEmpty() ? null : metadataMap;
+    }
+
+    /**
+     * Publishes a loaded asset and its notification metadata together. Clears any leftover metadata for the ID
+     * (for example from a stale, invalidated load) when the new asset has none.
+     */
+    private void publishAsset(String assetId, AudioAsset asset, Map<String, String> metadataMap) {
+        if (metadataMap != null) {
+            notificationMetadataMap.put(assetId, metadataMap);
+        } else {
+            notificationMetadataMap.remove(assetId);
+        }
+        audioAssetList.put(assetId, asset);
     }
 
     private void playOrLoop(String action, final PluginCall call) {
@@ -1614,7 +1626,12 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
      * @param headers Optional HTTP headers for the request
      * @return The created AudioAsset, or null if creation failed
      */
-    private AudioAsset createStreamAudioAsset(String audioId, Uri uri, float volume, java.util.Map<String, String> headers) {
+    /**
+     * Returns null only when HLS support is not part of this build. Construction failures (including the
+     * main-looper timeout) are thrown so the caller reports the real cause.
+     */
+    private AudioAsset createStreamAudioAsset(String audioId, Uri uri, float volume, java.util.Map<String, String> headers)
+        throws Exception {
         try {
             Class<?> streamAudioAssetClass = Class.forName("ee.forgr.audio.StreamAudioAsset");
             java.lang.reflect.Constructor<?> constructor = streamAudioAssetClass.getConstructor(
@@ -1634,9 +1651,13 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
         } catch (ClassNotFoundException e) {
             Log.e(TAG, "StreamAudioAsset class not found. HLS support is not included in this build.", e);
             return null;
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            Log.e(TAG, "Failed to create StreamAudioAsset", cause);
+            throw new Exception("Failed to create HLS stream player: " + cause.getMessage(), cause);
         } catch (Exception e) {
             Log.e(TAG, "Failed to create StreamAudioAsset", e);
-            return null;
+            throw new Exception("Failed to create HLS stream player: " + e.getMessage(), e);
         }
     }
 
@@ -2883,18 +2904,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
         float volume = (float) item.optDouble(VOLUME, 1.0);
         int audioChannelNum = item.optInt(AUDIO_CHANNEL_NUM, 1);
         JSObject headersObj = item.getJSObject("headers");
-
-        JSObject metadata = item.getJSObject(NOTIFICATION_METADATA);
-        if (metadata != null) {
-            Map<String, String> metadataMap = new HashMap<>();
-            if (metadata.has("title")) metadataMap.put("title", metadata.getString("title"));
-            if (metadata.has("artist")) metadataMap.put("artist", metadata.getString("artist"));
-            if (metadata.has("album")) metadataMap.put("album", metadata.getString("album"));
-            if (metadata.has("artworkUrl")) metadataMap.put("artworkUrl", metadata.getString("artworkUrl"));
-            if (!metadataMap.isEmpty()) {
-                notificationMetadataMap.put(assetId, metadataMap);
-            }
-        }
+        Map<String, String> metadataMap = readNotificationMetadata(item.getJSObject(NOTIFICATION_METADATA));
 
         AudioAsset asset = loadAudioAsset(assetId, assetPath, isLocalUrl, volume, audioChannelNum, headersObj);
         if (asset == null) {
@@ -2904,7 +2914,8 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
             ((RemoteAudioAsset) asset).awaitPlayersInitialized();
         }
         asset.setCompletionListener(this::dispatchComplete);
-        audioAssetList.put(assetId, asset);
+        // Metadata is installed only together with the loaded asset.
+        publishAsset(assetId, asset, metadataMap);
     }
 
     private JSObject buildQueueState() {

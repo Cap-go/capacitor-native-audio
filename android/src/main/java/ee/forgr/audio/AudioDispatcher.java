@@ -22,7 +22,8 @@ public class AudioDispatcher
 
     private final String TAG = "AudioDispatcher";
     private final MediaPlayer mediaPlayer;
-    private int mediaState;
+    // Written by play/stop callers and read by MediaPlayer callbacks.
+    private volatile int mediaState;
     private AudioAsset owner;
 
     private float currentVolume = 1.0f;
@@ -92,6 +93,10 @@ public class AudioDispatcher
             mediaState = INVALID;
             mediaPlayer.pause();
             mediaPlayer.seekTo(0);
+        } else if (mediaState == PENDING_PLAY || mediaState == PENDING_LOOP) {
+            // play() is waiting for its seek to finish: cancel it so onSeekComplete() does not start playback
+            // after stop/teardown. A later play() takes the normal seek-to-start path again.
+            mediaState = INVALID;
         }
     }
 

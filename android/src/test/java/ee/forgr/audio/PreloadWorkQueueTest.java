@@ -70,17 +70,22 @@ public class PreloadWorkQueueTest {
         queue.shutdown(false);
         CountDownLatch ran = new CountDownLatch(1);
         AtomicBoolean current = new AtomicBoolean(false);
-        assertTrue(
-            queue.submit(
-                (generation) -> {
-                    current.set(queue.runIfCurrent(generation, () -> {}));
-                    ran.countDown();
-                },
-                null
-            )
-        );
-        assertTrue(ran.await(5, TimeUnit.SECONDS));
-        assertTrue(current.get());
+        try {
+            assertTrue(
+                queue.submit(
+                    (generation) -> {
+                        current.set(queue.runIfCurrent(generation, () -> {}));
+                        ran.countDown();
+                    },
+                    null
+                )
+            );
+            assertTrue(ran.await(5, TimeUnit.SECONDS));
+            assertTrue(current.get());
+        } finally {
+            // The submit above recreated the executor; stop its worker even if an assertion failed.
+            queue.shutdown(true);
+        }
     }
 
     @Test
