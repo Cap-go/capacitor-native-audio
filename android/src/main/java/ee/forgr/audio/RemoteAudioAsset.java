@@ -42,6 +42,8 @@ public class RemoteAudioAsset extends AudioAsset {
     private Runnable currentTimeRunnable;
     private final Map<String, String> headers;
     private final CountDownLatch playersInitLatch = new CountDownLatch(1);
+    // Bumped by cancelFade(); a fade-out completion only acts while its captured token is still current.
+    private final java.util.concurrent.atomic.AtomicLong fadeToken = new java.util.concurrent.atomic.AtomicLong();
     // Autoplay listeners waiting for STATE_READY; main thread only. Cleared on stop so a re-prepare cannot start playback.
     private final Map<Player.Listener, ExoPlayer> pendingPlayListeners = new java.util.IdentityHashMap<>();
 
@@ -670,6 +672,7 @@ public class RemoteAudioAsset extends AudioAsset {
     private void fadeOut(final ExoPlayer player, float fadeOutDurationMs, boolean asPause) {
         cancelFade();
         fadeState = FadeState.FADE_OUT;
+        final long token = fadeToken.get();
 
         final int steps = Math.max(1, (int) (fadeOutDurationMs / FADE_DELAY_MS));
         final float initialVolume = player.getVolume();
@@ -697,10 +700,17 @@ public class RemoteAudioAsset extends AudioAsset {
                 @Override
                 public void run() {
                     if (fadeState != FadeState.FADE_OUT || currentVolume <= 0) {
-                        fadeState = FadeState.NONE;
+                        if (fadeToken.get() == token) {
+                            fadeState = FadeState.NONE;
+                        }
                         owner
                             .getActivity()
                             .runOnUiThread(() -> {
+                                // A stop(), play() or newer fade called cancelFade() after this fade started:
+                                // this completion is stale and must not touch the player or pending autoplay.
+                                if (fadeToken.get() != token) {
+                                    return;
+                                }
                                 // Stop/pause unconditionally: the fade brought volume to zero so the
                                 // player must be stopped regardless of its current isPlaying() state
                                 // (e.g. ExoPlayer may have auto-stopped at volume 0 on some devices).
@@ -719,7 +729,7 @@ public class RemoteAudioAsset extends AudioAsset {
                                     }
                                 }
                             });
-                        cancelFade();
+                        cancelFadeTask(token);
                         logger.verbose("Fade out complete at time " + getCurrentPosition());
                         return;
                     }
@@ -831,11 +841,24 @@ public class RemoteAudioAsset extends AudioAsset {
     }
 
     protected void cancelFade() {
+        fadeToken.incrementAndGet();
         if (fadeTask != null && !fadeTask.isCancelled()) {
             fadeTask.cancel(true);
         }
         fadeState = FadeState.NONE;
         fadeTask = null;
+    }
+
+    /** Stops the repeating fade task without invalidating its pending completion; no-op once superseded. */
+    private void cancelFadeTask(long token) {
+        if (fadeToken.get() != token) {
+            return;
+        }
+        java.util.concurrent.ScheduledFuture<?> task = fadeTask;
+        fadeTask = null;
+        if (task != null) {
+            task.cancel(false);
+        }
     }
 
     @Override

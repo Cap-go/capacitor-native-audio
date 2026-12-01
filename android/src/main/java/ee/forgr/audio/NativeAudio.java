@@ -607,7 +607,8 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
             return;
         }
         try {
-            asset.unload();
+            // Never played or published: free resources without emitting complete for a same-ID replacement.
+            asset.releaseWithoutComplete();
         } catch (Exception e) {
             Log.w(TAG, "Failed to release cancelled asset", e);
         }
@@ -1346,11 +1347,16 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
             );
 
             final AssetReservation reservation = new AssetReservation(generation);
-            if (audioAssetList.containsKey(audioId) || !reserveAssetId(audioId, reservation)) {
+            if (!reserveAssetId(audioId, reservation)) {
                 call.reject(ERROR_AUDIO_EXISTS + " - " + audioId);
                 return;
             }
             try {
+                // Checked under the reservation: a loader that finished first has already published its asset.
+                if (audioAssetList.containsKey(audioId)) {
+                    call.reject(ERROR_AUDIO_EXISTS + " - " + audioId);
+                    return;
+                }
                 preloadReservedAsset(call, generation, audioId, assetPath, isLocalUrl, isComplex);
             } finally {
                 releaseAssetId(audioId, reservation);
@@ -1431,8 +1437,8 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
 
     private void removeOwnMetadata(String audioId, Map<String, String> storedMetadata) {
         if (storedMetadata != null) {
-            // Conditional: a newer loader for the same ID may have replaced it.
-            notificationMetadataMap.remove(audioId, storedMetadata);
+            // Identity, not equals(): a newer loader may have stored an equal but distinct map for the same ID.
+            notificationMetadataMap.computeIfPresent(audioId, (key, current) -> current == storedMetadata ? null : current);
         }
     }
 
@@ -2855,9 +2861,17 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
         // A preload() for the same ID is still loading on the worker: fail before the caller changes queue state.
         final AssetReservation reservation = new AssetReservation(AssetReservation.QUEUE_GENERATION);
         if (!reserveAssetId(assetId, reservation)) {
+            if (audioAssetList.containsKey(assetId)) {
+                // Published meanwhile; the reservation holder is a duplicate preload that will be rejected.
+                return;
+            }
             throw new Exception("Queue asset is still loading: " + assetId);
         }
         try {
+            // Checked under the reservation so a preload that published first is reused, not replaced and leaked.
+            if (audioAssetList.containsKey(assetId)) {
+                return;
+            }
             preloadReservedQueueItem(item, assetId, assetPath);
         } finally {
             releaseAssetId(assetId, reservation);

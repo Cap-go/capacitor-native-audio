@@ -167,17 +167,21 @@ public class PreloadWorkQueueTest {
     @Test
     public void callOrRelease_releasesResultFinishedAfterTimeout() throws Exception {
         AtomicReference<Object> released = new AtomicReference<>();
+        AtomicReference<Thread> workerRef = new AtomicReference<>();
         CountDownLatch done = new CountDownLatch(1);
         AtomicReference<Exception> error = new AtomicReference<>();
         Thread worker = new Thread(() -> {
             try {
                 PlayerThread.callOrRelease(
                     () -> {
-                        // Construction started in time but finishes only after the waiter timed out.
+                        // Construction has started: only now make the waiter give up (interrupt takes the same
+                        // abandon path as the timeout), then finish after it did. The long timeout never expires,
+                        // so the ordering does not depend on how fast the test thread services the main looper.
+                        workerRef.get().interrupt();
                         assertTrue(done.await(5, TimeUnit.SECONDS));
                         return "late-player";
                     },
-                    200,
+                    60_000,
                     released::set
                 );
             } catch (Exception e) {
@@ -186,16 +190,17 @@ public class PreloadWorkQueueTest {
                 done.countDown();
             }
         });
+        workerRef.set(worker);
         worker.start();
         long deadline = System.currentTimeMillis() + 5000;
-        // Run the posted callable as soon as it is queued (before the timeout); it blocks until the worker gives up.
+        // Run the posted callable once it is queued; it blocks until the worker has abandoned the call.
         while (released.get() == null && System.currentTimeMillis() < deadline) {
             shadowOf(Looper.getMainLooper()).idle();
             Thread.sleep(5);
         }
         assertEquals(0, done.getCount());
         if (error.get() == null) {
-            fail("expected timeout");
+            fail("expected the waiter to abandon the call");
         }
         assertEquals("late-player", released.get());
     }
