@@ -9,5 +9,3 @@ project(':capacitor-splash-screen').projectDir = new File('../node_modules/.bun/
 include ':capgo-capacitor-native-audio'
 project(':capgo-capacitor-native-audio').projectDir = new File('../node_modules/.bun/@capgo+capacitor-native-audio@file+..+4a982d0cecec3976/node_modules/@capgo/capacitor-native-audio/android')
 
-include ':capgo-capacitor-updater'
-project(':capgo-capacitor-updater').projectDir = new File('../node_modules/.bun/@capgo+capacitor-updater@8.54.2+2e013bd82127cb03/node_modules/@capgo/capacitor-updater/android')

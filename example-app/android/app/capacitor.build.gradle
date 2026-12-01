@@ -10,7 +10,6 @@ android {
 dependencies {
     implementation project(':capacitor-splash-screen')
     implementation project(':capgo-capacitor-native-audio')
-    implementation project(':capgo-capacitor-updater')
 
 }
 
