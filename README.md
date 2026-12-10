@@ -1,13 +1,15 @@
-# Native audio
+# Capacitor Native Audio Plugin
 
 Play sound effects, music and streams with native audio engines in your Capacitor app: low latency playback, background audio, lock screen controls and HLS streams on iOS and Android.
+
+`@capgo/capacitor-native-audio` is a Capacitor plugin for iOS (AVFoundation), Android (Media3 ExoPlayer) and Web (HTMLAudio plus Media Session for queues), usable in Ionic and plain Capacitor apps.
 
 <a href="https://capgo.app/?ref=plugin_native_audio"><img src="https://capgo.app/readme-banner.svg?repo=Cap-go/capacitor-native-audio" alt="Capgo - Build Capacitor apps with AI, ship updates instantly" /></a>
 
 <div align="center">
   <p><b>Capgo</b>: push fixes to your Capacitor users in minutes, build signed iOS and Android apps without a Mac, and roll back in one click.</p>
   <h2><a href="https://capgo.app/register/?ref=plugin_native_audio">➡️ Get started for free</a></h2>
-  <p>14-day unlimited free trial. No credit card required</p>
+  <p>14-day free trial. No credit card required</p>
 </div>
 
 > 🤖 **Building with an AI coding agent?** Install [Capgo skills](https://capgo.app/skills/?ref=plugin_native_audio) so Claude Code, Codex, Cursor, Copilot, or Gemini CLI know how to install and use `@capgo/capacitor-native-audio` in your Capacitor app: `npx skills add Cap-go/capgo-skills`. Then ask your agent: *"Add @capgo/capacitor-native-audio to my Capacitor app and wire it up."* [Agent setup guides](https://capgo.app/agents/?ref=plugin_native_audio) · [Hosted MCP](https://capgo.app/docs/ai/mcp/?ref=plugin_native_audio)
@@ -28,15 +30,15 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 
 [Learn more about how we build with AI](https://capgo.app/docs/plugins/ai-engineering/)
 
-## Why pick Native Audio?
+## Why use the Capacitor Native Audio plugin?
 
 **`@capgo/capacitor-native-audio`** is the free, native Capacitor 9 audio stack for sound effects, music, podcasts, and guided audio in one plugin. Keep your existing `preload` / `play` workflow and add lock screen playback, queues, and UI sync without switching packages.
 
-Full reference: [capgo.app/docs/plugins/native-audio/](https://capgo.app/docs/plugins/native-audio/)
+Full reference: [Capacitor Native Audio plugin documentation](https://capgo.app/docs/plugins/native-audio/)
 
 ### Playlist queue with lock screen skip
 
-`setQueue()`, `queueNext()`, `queuePrevious()`, and `queueSelect()` drive multi-track sessions. iOS and Android wire skip actions to the lock screen and media notification. See [queue docs](https://capgo.app/docs/plugins/native-audio/) and repo `docs/PLAYLIST.md`.
+`setQueue()`, `queueNext()`, `queuePrevious()`, and `queueSelect()` drive multi-track sessions. iOS and Android wire skip actions to the lock screen and media notification. See the [Capacitor Native Audio playlist queue guide](https://capgo.app/docs/plugins/native-audio/playlist-queue/) and repo `docs/PLAYLIST.md`.
 
 ### Playback snapshot
 
@@ -81,7 +83,7 @@ Full reference: [capgo.app/docs/plugins/native-audio/](https://capgo.app/docs/pl
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
 </p>
 
-# Capacitor Native Audio Plugin
+## About the Capacitor Native Audio plugin
 
 Capacitor plugin for native audio engine.
 Capacitor V8 - ✅ Support!
@@ -90,7 +92,7 @@ Support local file, remote URL, and m3u8 stream
 
 Click on video to see example 💥
 
-[![YouTube Example](https://img.youtube.com/vi/XpUGlWWtwHs/0.jpg)](https://www.youtube.com/watch?v=XpUGlWWtwHs)
+<a href="https://www.youtube.com/watch?v=XpUGlWWtwHs"><img src="https://img.youtube.com/vi/XpUGlWWtwHs/0.jpg" alt="YouTube video: Capacitor Native Audio plugin example" width="300" /></a>
 
 ## Why Native Audio?
 
@@ -136,9 +138,9 @@ Then use it in preload like that `assets/sounds/FILENAME.mp3`
 
 ## Documentation
 
-The most complete doc is available here: https://capgo.app/docs/plugins/native-audio/
+Read the full [Capacitor Native Audio plugin documentation](https://capgo.app/docs/plugins/native-audio/) on the Capgo docs.
 
-## Compatibility
+## Capacitor version compatibility
 
 | Plugin version | Capacitor compatibility | Maintained |
 | -------------- | ----------------------- | ---------- |
@@ -150,20 +152,7 @@ The most complete doc is available here: https://capgo.app/docs/plugins/native-a
 
 > **Note:** The major version of this plugin follows the major version of Capacitor. Use the version that matches your Capacitor installation (e.g., plugin v9 for Capacitor 9). Only the latest major version is actively maintained.
 
-## Migrating from v8 to v9
-
-v9 of `@capgo/capacitor-native-audio` targets Capacitor 9. Update Capacitor and this plugin together, then sync the native projects:
-
-```bash
-npm install @capacitor/core@^9.0.0 @capacitor/cli@^9.0.0 @capacitor/ios@^9.0.0 @capacitor/android@^9.0.0 @capgo/capacitor-native-audio@^9.0.0
-npx cap sync
-```
-
-Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compileSdk 37. Follow the official [Capacitor 9 update guide](https://capacitorjs.com/docs/updating/9-0) for the app side changes.
-
-No plugin API was removed: the JavaScript API of v9 is the same as v8.
-
-## Installation
+## Install the Capacitor Native Audio plugin
 
 You can use our AI-Assisted Setup to install the plugin. Add the Capgo skills to your AI tool using the following command:
 
@@ -668,7 +657,20 @@ NativeAudio.isPlaying({
 })
 ```
 
-## API
+## Migrating from v8 to v9
+
+v9 of `@capgo/capacitor-native-audio` targets Capacitor 9. Update Capacitor and this plugin together, then sync the native projects:
+
+```bash
+npm install @capacitor/core@^9.0.0 @capacitor/cli@^9.0.0 @capacitor/ios@^9.0.0 @capacitor/android@^9.0.0 @capgo/capacitor-native-audio@^9.0.0
+npx cap sync
+```
+
+Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compileSdk 37. Follow the official [Capacitor 9 update guide](https://capacitorjs.com/docs/updating/9-0) for the app side changes.
+
+No plugin API was removed: the JavaScript API of v9 is the same as v8.
+
+## Capacitor Native Audio plugin API
 
 <docgen-index>
 
@@ -1646,7 +1648,9 @@ behavior details about audio mixing on iOS.
 
 Construct a type with a set of properties K of type T
 
-<code>{ [P in K]: T; }</code>
+<code>{
+ [P in K]: T;
+ }</code>
 
 
 #### PlaybackStateValue
@@ -1665,7 +1669,9 @@ One entry in a playback queue. Uses the same fields as {@link <a href="#preloado
 
 From T, pick a set of properties whose keys are in the union K
 
-<code>{ [P in K]: T[P]; }</code>
+<code>{
+ [P in K]: T[P];
+ }</code>
 
 
 #### RepeatMode
