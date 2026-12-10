@@ -30,6 +30,8 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 
 [Learn more about how we build with AI](https://capgo.app/docs/plugins/ai-engineering/)
 
+<a id="why-pick-native-audio"></a>
+
 ## Why use the Capacitor Native Audio plugin?
 
 **`@capgo/capacitor-native-audio`** is the free, native Capacitor 9 audio stack for sound effects, music, podcasts, and guided audio in one plugin. Keep your existing `preload` / `play` workflow and add lock screen playback, queues, and UI sync without switching packages.
@@ -140,6 +142,8 @@ Then use it in preload like that `assets/sounds/FILENAME.mp3`
 
 Read the full [Capacitor Native Audio plugin documentation](https://capgo.app/docs/plugins/native-audio/) on the Capgo docs.
 
+<a id="compatibility"></a>
+
 ## Capacitor version compatibility
 
 | Plugin version | Capacitor compatibility | Maintained |
@@ -151,6 +155,8 @@ Read the full [Capacitor Native Audio plugin documentation](https://capgo.app/do
 | v5.\*.\*       | v5.\*.\*                | ❌          |
 
 > **Note:** The major version of this plugin follows the major version of Capacitor. Use the version that matches your Capacitor installation (e.g., plugin v9 for Capacitor 9). Only the latest major version is actively maintained.
+
+<a id="installation"></a>
 
 ## Install the Capacitor Native Audio plugin
 
@@ -669,6 +675,8 @@ npx cap sync
 Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compileSdk 37. Follow the official [Capacitor 9 update guide](https://capacitorjs.com/docs/updating/9-0) for the app side changes.
 
 No plugin API was removed: the JavaScript API of v9 is the same as v8.
+
+<a id="api"></a>
 
 ## Capacitor Native Audio plugin API
 
@@ -1648,9 +1656,7 @@ behavior details about audio mixing on iOS.
 
 Construct a type with a set of properties K of type T
 
-<code>{
- [P in K]: T;
- }</code>
+<code>{ [P in K]: T; }</code>
 
 
 #### PlaybackStateValue
@@ -1669,9 +1675,7 @@ One entry in a playback queue. Uses the same fields as {@link <a href="#preloado
 
 From T, pick a set of properties whose keys are in the union K
 
-<code>{
- [P in K]: T[P];
- }</code>
+<code>{ [P in K]: T[P]; }</code>
 
 
 #### RepeatMode
