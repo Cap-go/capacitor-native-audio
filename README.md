@@ -668,8 +668,6 @@ NativeAudio.isPlaying({
 })
 ```
 
-## API
-
 <!-- capgo-related-plugins:start -->
 ## Related Capgo Plugins
 
@@ -686,6 +684,8 @@ If you only need one isolated capability from this plugin without the full featu
 - [`@capgo/capacitor-audio-recorder`](https://github.com/Cap-go/capacitor-audio-recorder) ([docs](https://capgo.app/docs/plugins/audio-recorder/)) — Native audio recording (start/pause/resume/stop, amplitude metering) across iOS, Android, and Web. Recording counterpart to `capacitor-native-audio` playback.
 
 <!-- capgo-related-plugins:end -->
+
+## API
 
 <docgen-index>
 
