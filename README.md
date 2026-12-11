@@ -670,6 +670,23 @@ NativeAudio.isPlaying({
 
 ## API
 
+<!-- capgo-related-plugins:start -->
+## Related Capgo Plugins
+
+### Looking for a smaller, single-purpose plugin?
+
+If you only need one isolated capability from this plugin without the full feature set:
+
+- [`@capgo/capacitor-audio-session`](https://github.com/Cap-go/capacitor-audiosession) ([docs](https://capgo.app/docs/plugins/audiosession/)) — Focused alternative if you only need Querying & overriding audio output routes and listening to audio route changes & interruptions. Minimal iOS AudioSession plugin when you play audio via HTML5 `<audio>`, WebAudio, or WebRTC and only need route/interruption monitoring and speaker/receiver override.
+- [`@capgo/capacitor-media-session`](https://github.com/Cap-go/capacitor-media-session) ([docs](https://capgo.app/docs/plugins/media-session/)) — Focused alternative if you only need OS lockscreen, Control Center, and Android notification media controls, metadata, and playback position state. Standalone Media Session bridge (`setMetadata`, `setPlaybackState`, `setActionHandler`, `setPositionState`) for apps playing audio/video via HTML5 `<audio>`/`<video>` or a third-party player.
+- [`@capgo/capacitor-mute`](https://github.com/Cap-go/capacitor-mute) ([docs](https://capgo.app/docs/plugins/mute/)) — Focused alternative if you only need Handling the iOS hardware mute switch (`ignoreSilent` in `native-audio` vs `isMuted()` detection in `mute`). Tiny single-method detector (`isMuted()`) to inspect the iOS hardware silent switch without adopting a native audio playback engine.
+
+### Complementary Capgo plugins
+
+- [`@capgo/capacitor-audio-recorder`](https://github.com/Cap-go/capacitor-audio-recorder) ([docs](https://capgo.app/docs/plugins/audio-recorder/)) — Native audio recording (start/pause/resume/stop, amplitude metering) across iOS, Android, and Web. Recording counterpart to `capacitor-native-audio` playback.
+
+<!-- capgo-related-plugins:end -->
+
 <docgen-index>
 
 <docgen-api>
