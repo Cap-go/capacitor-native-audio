@@ -1672,9 +1672,7 @@ behavior details about audio mixing on iOS.
 
 Construct a type with a set of properties K of type T
 
-<code>{
- [P in K]: T;
- }</code>
+<code>{ [P in K]: T; }</code>
 
 
 #### PlaybackStateValue
@@ -1693,9 +1691,7 @@ One entry in a playback queue. Uses the same fields as {@link <a href="#preloado
 
 From T, pick a set of properties whose keys are in the union K
 
-<code>{
- [P in K]: T[P];
- }</code>
+<code>{ [P in K]: T[P]; }</code>
 
 
 #### RepeatMode
