@@ -676,6 +676,22 @@ Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compil
 
 No plugin API was removed: the JavaScript API of v9 is the same as v8.
 
+<!-- capgo-related-plugins:start -->
+## Related Capgo Plugins
+
+### Looking for a smaller, single-purpose plugin?
+
+If you only need one isolated capability from this plugin without the full feature set:
+
+- [`@capgo/capacitor-audio-session`](https://github.com/Cap-go/capacitor-audiosession) ([docs](https://capgo.app/docs/plugins/audiosession/)) — Focused alternative if you only need Querying & overriding audio output routes and listening to audio route changes & interruptions. Minimal iOS AudioSession plugin when you play audio via HTML5 `<audio>`, WebAudio, or WebRTC and only need route/interruption monitoring and speaker/receiver override.
+- [`@capgo/capacitor-media-session`](https://github.com/Cap-go/capacitor-media-session) ([docs](https://capgo.app/docs/plugins/media-session/)) — Focused alternative if you only need OS lockscreen, Control Center, and Android notification media controls, metadata, and playback position state. Standalone Media Session bridge (`setMetadata`, `setPlaybackState`, `setActionHandler`, `setPositionState`) for apps playing audio/video via HTML5 `<audio>`/`<video>` or a third-party player.
+- [`@capgo/capacitor-mute`](https://github.com/Cap-go/capacitor-mute) ([docs](https://capgo.app/docs/plugins/mute/)) — Focused alternative if you only need Handling the iOS hardware mute switch (`ignoreSilent` in `native-audio` vs `isMuted()` detection in `mute`). Tiny single-method detector (`isMuted()`) to inspect the iOS hardware silent switch without adopting a native audio playback engine.
+
+### Complementary Capgo plugins
+
+- [`@capgo/capacitor-audio-recorder`](https://github.com/Cap-go/capacitor-audio-recorder) ([docs](https://capgo.app/docs/plugins/audio-recorder/)) — Native audio recording (start/pause/resume/stop, amplitude metering) across iOS, Android, and Web. Recording counterpart to `capacitor-native-audio` playback.
+<!-- capgo-related-plugins:end -->
+
 <a id="api"></a>
 
 ## Capacitor Native Audio plugin API
@@ -1656,7 +1672,9 @@ behavior details about audio mixing on iOS.
 
 Construct a type with a set of properties K of type T
 
-<code>{ [P in K]: T; }</code>
+<code>{
+ [P in K]: T;
+ }</code>
 
 
 #### PlaybackStateValue
@@ -1675,7 +1693,9 @@ One entry in a playback queue. Uses the same fields as {@link <a href="#preloado
 
 From T, pick a set of properties whose keys are in the union K
 
-<code>{ [P in K]: T[P]; }</code>
+<code>{
+ [P in K]: T[P];
+ }</code>
 
 
 #### RepeatMode

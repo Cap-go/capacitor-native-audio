@@ -1,0 +1,42 @@
+{
+  "selfRepo": "Cap-go/capacitor-native-audio",
+  "selfPlugin": "@capgo/capacitor-native-audio",
+  "peers": [
+    {
+      "peerRepo": "Cap-go/capacitor-audiosession",
+      "peerBranch": "main",
+      "peerPlugin": "@capgo/capacitor-audio-session",
+      "role": "parent",
+      "sharedScope": [
+        "iOS AVAudioSession route inspection, output override, and interruption/route-change events"
+      ],
+      "outOfScope": [],
+      "lastReviewedPeerSha": "d18a6078fbf5eaa41b0cc00a1a76eebaf7530dc4",
+      "recordedAt": "2026-12-11T12:00:00.000Z"
+    },
+    {
+      "peerRepo": "Cap-go/capacitor-media-session",
+      "peerBranch": "main",
+      "peerPlugin": "@capgo/capacitor-media-session",
+      "role": "parent",
+      "sharedScope": [
+        "OS lockscreen and notification media controls and Now Playing metadata"
+      ],
+      "outOfScope": [],
+      "lastReviewedPeerSha": "53fbe2fb6a686916fcf8ac0c56096827c7ab2e5d",
+      "recordedAt": "2026-12-11T12:00:00.000Z"
+    },
+    {
+      "peerRepo": "Cap-go/capacitor-mute",
+      "peerBranch": "main",
+      "peerPlugin": "@capgo/capacitor-mute",
+      "role": "parent",
+      "sharedScope": [
+        "iOS hardware silent/mute switch detection"
+      ],
+      "outOfScope": [],
+      "lastReviewedPeerSha": "d8a64e20dc48dc1d3cadfdc63d58ca6167c01780",
+      "recordedAt": "2026-12-11T12:00:00.000Z"
+    }
+  ]
+}
