@@ -1,3 +1,5 @@
+<a id="native-audio"></a>
+
 # Capacitor Native Audio Plugin
 
 Play sound effects, music and streams with native audio engines in your Capacitor app: low latency playback, background audio, lock screen controls and HLS streams on iOS and Android.
